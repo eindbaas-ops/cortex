@@ -1,92 +1,283 @@
 // `cortex` — command-line access to the same database the app uses.
-// It is the integration seam for shell scripts, Shortcuts, Raycast and AI agents.
+// It is the integration surface for shell scripts and AI agents; the contract is in docs/AGENTS.md.
 import CortexDomain
 import CortexMarkdown
+import CortexPublish
 import CortexStore
+import CortexWriting
 import Foundation
 
 let usage = """
-usage: cortex <command> [arguments]
+usage: cortex <command> [arguments] [--json]
 
-  capture <text…>            Quick-capture (e.g. "idea: drone fleet #ventures !2 due:2027-02-01")
-  search <query…>            Full-text search; supports #tag and kind:<kind>
-  list [kind]                List records, optionally of one kind
-  show <id>                  Print a record as Markdown
-  link <from-id> <to-id> [relation]   Relate two records (\(Relation.allCases.map(\.rawValue).joined(separator: ", ")))
-  dashboard                  Active objectives, next actions and deadlines
-  export <folder>            Export everything as Obsidian Markdown
-  import <folder>            Import a folder of Markdown (an Obsidian vault)
-  kinds                      List record kinds
-  --json                     (with search/list/show) emit JSON
+Read
+  search <query…> [--kind k] [--limit n]   Full-text search (supports #tag and kind:<kind>)
+  list [kind|--kind k] [--unverified]      List records, optionally of one kind
+  show <id>                                Record as Markdown with its connections
+  get <id>                                 Record with connections, evidence, attachments (best with --json)
+  dossier <id>                             Everything a dossier gathers, grouped by kind
+  summary <id>                             Structured research summary of a dossier
+  evidence <id>                            Evidence for and against a hypothesis or claim
+  duplicates [--threshold 0.6] [--kind k]  Records that may describe the same thing
+  history <id>                             Revision history of a record
+  deleted                                  Deleted records that can be restored
+  desk | dashboard                         Research desk | Strategy & Ventures overview
+  kinds | relations                        Vocabularies
 
-Database: $CORTEX_DB or ~/Library/Application Support/Cortex/cortex.sqlite
+Propose (for agents: nothing changes until a person accepts it in the app)
+  propose note --title T [--body B] [--kind k] [--field key=value]… [--tag t]… [--link id:relation]… [--epistemic e]
+  propose evidence <evidence-id> <claim-id> --relation supports|contradicts [--strength s] [--locator p] [--note n]
+  propose link <from-id> <to-id> --relation r
+  propose update <id> [--title T] [--body B] [--field key=value]… [--tag t]…
+  propose revision <manuscript-id> --body-file revised.md [--title T]
+  propose --json-file proposal.json            (use - for stdin)
+      all: --rationale "why" --agent NAME  (or set CORTEX_AGENT)
+  proposals [--status pending|accepted|rejected|all]
+
+Write (refused when CORTEX_AGENT is set)
+  capture <text…>                          Quick capture (e.g. "theory: Agency theory #firm")
+  link <from-id> <to-id> [relation] [--strength s] [--locator p] [--note n]
+  restore <revision-id>                    Restore an earlier state or a deleted record
+  import <folder> [--format markdown|notion] [--kind k] [--link-to id] [--relation r] [--tag t] [--dry-run]
+  import-bibtex <file.bib> [--link-to id] [--tag t] [--checked] [--dry-run]   (entries stay unverified unless --checked)
+  fixtures load|remove                     The illustrative "The Firm" dossier (#fixture)
+
+Output
+  export <folder>                          Everything as Obsidian Markdown (private workspace; not for publishing)
+  render <manuscript-id> [--html file] [--markdown file]   Manuscript with citations and bibliography
+  publication issues|preview|status <manuscript-id>      Read-only; publishing happens in the app
+
+Ids may be shortened to any unique prefix. Database: $CORTEX_DB or ~/Library/Application Support/Cortex/cortex.sqlite
 """
 
-var args = Array(CommandLine.arguments.dropFirst())
-let json = args.contains("--json")
-args.removeAll { $0 == "--json" }
+// MARK: Arguments
+
+let booleanFlags: Set<String> = ["json", "dry-run", "unverified", "help", "checked"]
+var positional: [String] = []
+var options: [String: [String]] = [:]
+do {
+    var it = CommandLine.arguments.dropFirst().makeIterator()
+    while let arg = it.next() {
+        if arg.hasPrefix("--"), arg.count > 2 {
+            let name = String(arg.dropFirst(2))
+            if booleanFlags.contains(name) { options[name, default: []].append("true") }
+            else { options[name, default: []].append(it.next() ?? "") }
+        } else {
+            positional.append(arg)
+        }
+    }
+}
+func opt(_ name: String) -> String? { options[name]?.last }
+func flag(_ name: String) -> Bool { options[name] != nil }
+let json = flag("json")
+let agent = opt("agent") ?? ProcessInfo.processInfo.environment["CORTEX_AGENT"]
 
 func fail(_ message: String) -> Never {
-    FileHandle.standardError.write((message + "\n").data(using: .utf8)!)
+    if json {
+        print(jsonString(["error": message]))
+    } else {
+        FileHandle.standardError.write((message + "\n").data(using: .utf8)!)
+    }
     exit(1)
+}
+
+func jsonString<T: Encodable>(_ value: T) -> String {
+    let enc = JSONEncoder()
+    enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    enc.dateEncodingStrategy = .iso8601
+    return String(data: (try? enc.encode(value)) ?? Data("{}".utf8), encoding: .utf8)!
 }
 
 func line(_ r: Record) -> String {
     let due = r.dueDate.map { "  due " + $0.formatted(date: .abbreviated, time: .omitted) } ?? ""
     let tags = r.tags.isEmpty ? "" : "  " + r.tags.map { "#" + $0 }.joined(separator: " ")
-    return "\(r.id.prefix(8))  [\(r.kind.title)] \(r.title)  (\(r.status))\(due)\(tags)"
+    let flags = (r.verified ? "" : "  [unverified]") + (r.isAgentGenerated ? "  [\(r.origin)]" : "")
+    return "\(r.id.count == 36 ? String(r.id.prefix(8)) : r.id)  [\(r.kind.title)] \(r.displayTitle)  (\(r.status))\(due)\(tags)\(flags)"
 }
 
 func emit(_ records: [Record]) {
-    if json {
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        enc.dateEncodingStrategy = .iso8601
-        print(String(data: try! enc.encode(records), encoding: .utf8)!)
-    } else {
-        records.forEach { print(line($0)) }
+    if json { print(jsonString(records)) } else { records.forEach { print(line($0)) } }
+}
+
+func requireHuman(_ command: String) {
+    if agent != nil { fail("`\(command)` changes the database directly and is not available to agents. Use `cortex propose …` instead.") }
+}
+
+guard let command = positional.first, !flag("help") || positional.count > 0 else { print(usage); exit(0) }
+let rest = Array(positional.dropFirst())
+
+/// Small views of records for JSON output.
+struct Ref: Encodable {
+    let id: String, kind: String, title: String, status: String, verified: Bool, origin: String
+    init(_ r: Record) { id = r.id; kind = r.kind.rawValue; title = r.title; status = r.status; verified = r.verified; origin = r.origin }
+}
+
+struct EvidenceRef: Encodable {
+    let link_id: String, relation: String, strength: String?, locator: String, note: String, link_origin: String, evidence: Ref
+    init(_ e: EvidenceItem) {
+        link_id = e.link.id; relation = e.link.relation.rawValue; strength = e.link.strength?.rawValue
+        locator = e.link.locator; note = e.link.note; link_origin = e.link.origin; evidence = Ref(e.evidence)
     }
 }
 
-guard let command = args.first else { print(usage); exit(0) }
-let rest = Array(args.dropFirst())
-
 do {
     let store = try RecordStore(path: try RecordStore.defaultPath())
+    store.actor = agent.map { "agent:\($0)" } ?? "cli"
 
-    /// Accepts a full id or a unique prefix (as printed by `list`).
-    func resolve(_ prefix: String) throws -> Record {
-        if let r = try store.record(prefix) { return r }
-        let matches = try store.records().filter { $0.id.hasPrefix(prefix.lowercased()) }
-        guard matches.count == 1 else { fail(matches.isEmpty ? "no record \(prefix)" : "ambiguous id \(prefix)") }
-        return matches[0]
+    func resolve(_ prefix: String?) throws -> Record {
+        guard let prefix, !prefix.isEmpty else { fail("missing record id") }
+        return try store.resolve(prefix)
+    }
+
+    func kindOption() -> RecordKind? {
+        guard let k = opt("kind") else { return nil }
+        guard let kind = RecordKind(loose: k) else { fail("unknown kind \(k) (see `cortex kinds`)") }
+        return kind
+    }
+
+    func fieldsOption() -> [String: String]? {
+        guard let raw = options["field"] else { return nil }
+        var fields: [String: String] = [:]
+        for f in raw {
+            guard let eq = f.firstIndex(of: "=") else { fail("--field expects key=value, got \(f)") }
+            fields[String(f[..<eq])] = String(f[f.index(after: eq)...])
+        }
+        return fields
+    }
+
+    func submit(_ p: Proposal) throws {
+        let saved = try store.propose(p)
+        if json { print(jsonString(["proposal_id": saved.id, "status": saved.status.rawValue])) }
+        else { print("Proposal \(saved.id.prefix(8)) (\(saved.action.title)) is waiting for review in CORTEX.") }
     }
 
     switch command {
-    case "capture":
-        guard let r = QuickCapture.parse(rest.joined(separator: " ")) else { fail("nothing to capture") }
-        print(line(try store.save(r)))
+    // MARK: Read
     case "search":
-        emit(try store.search(rest.joined(separator: " ")))
+        emit(try store.search(rest.joined(separator: " "), kinds: kindOption().map { [$0] },
+                              limit: opt("limit").flatMap(Int.init) ?? 200))
+
     case "list":
-        if let k = rest.first {
+        var filter = RecordStore.Filter(unverifiedOnly: flag("unverified"))
+        if let k = rest.first ?? opt("kind") {
             guard let kind = RecordKind(loose: k) else { fail("unknown kind \(k)") }
-            emit(try store.records(kind: kind))
-        } else {
-            emit(try store.records())
+            filter.kinds = [kind]
         }
+        emit(try store.records(filter))
+
     case "show":
-        guard let id = rest.first else { fail("show <id>") }
-        let r = try resolve(id)
+        let r = try resolve(rest.first)
         if json { emit([r]); break }
         print(MarkdownBridge(store: store).render(r))
         for c in try store.connections(of: r.id) { print("  \(c.label) → \(line(c.other))") }
-    case "link":
-        guard rest.count >= 2 else { fail("link <from-id> <to-id> [relation]") }
-        let relation = rest.count > 2 ? (Relation(rawValue: rest[2]) ?? .related) : .related
-        let a = try resolve(rest[0]), b = try resolve(rest[1])
-        try store.link(a.id, to: b.id, as: relation)
-        print("\(a.title) — \(relation.forward) → \(b.title)")
+
+    case "get":
+        let r = try resolve(rest.first)
+        struct Conn: Encodable { let link_id, relation, label, direction: String; let strength: String?; let locator, note: String; let other: Ref }
+        struct Full: Encodable {
+            let record: Record; let connections: [Conn]; let evidence: [EvidenceRef]
+            let attachments: [Attachment]; let revisions: Int; let publication: PublicationState?
+        }
+        let conns = try store.connections(of: r.id).map {
+            Conn(link_id: $0.link.id, relation: $0.link.relation.rawValue, label: $0.label, direction: $0.outgoing ? "outgoing" : "incoming",
+                 strength: $0.link.strength?.rawValue, locator: $0.link.locator, note: $0.link.note, other: Ref($0.other))
+        }
+        let full = Full(record: r, connections: conns, evidence: try store.evidence(for: r.id).map(EvidenceRef.init),
+                        attachments: try store.attachments(of: r.id), revisions: try store.revisions(of: r.id).count,
+                        publication: r.kind == .manuscript ? try store.publicationState(r.id) : nil)
+        if json { print(jsonString(full)); break }
+        print(line(r))
+        conns.forEach { print("  \($0.label) → [\($0.other.kind)] \($0.other.title)") }
+
+    case "dossier", "summary":
+        let d = try store.dossierSummary(try resolve(rest.first).id)
+        struct Hyp: Encodable { let hypothesis: Ref; let supporting, contradicting: [EvidenceRef]; let balance: EvidenceBalance }
+        struct Summary: Encodable {
+            let dossier: Ref; let question: String
+            let groups: [String: [Ref]]
+            let hypotheses: [Hyp]
+            let open_questions: [Ref]; let unverified: [Ref]
+            let sources: [[String: String]]
+            let manuscripts: [[String: String]]
+        }
+        let hyps = d.hypotheses.map {
+            Hyp(hypothesis: Ref($0.hypothesis), supporting: $0.evidence.filter(\.supports).map(EvidenceRef.init),
+                contradicting: $0.evidence.filter { !$0.supports }.map(EvidenceRef.init), balance: $0.balance)
+        }
+        let summary = Summary(
+            dossier: Ref(d.dossier), question: d.dossier.fields["question"] ?? "",
+            groups: d.members.mapValues { $0.map(Ref.init) }, hypotheses: hyps,
+            open_questions: d.openQuestions.map(Ref.init), unverified: d.unverified.map(Ref.init),
+            sources: d.records(.source).map { ["id": $0.id, "title": $0.title, "citekey": $0.fields["citekey"] ?? "",
+                                               "verified": $0.verified ? "true" : "false"] },
+            manuscripts: d.records(.manuscript).map { ["id": $0.id, "title": $0.title, "status": $0.status,
+                                                       "words": String(WordCount.count($0.body))] })
+        if json { print(jsonString(summary)); break }
+        print("\(d.dossier.title)\n\(summary.question)\n")
+        for h in hyps {
+            print("• \(h.hypothesis.title) (\(h.hypothesis.status)) — for \(h.balance.supporting), against \(h.balance.contradicting)")
+            for e in h.supporting { print("    + \(e.evidence.title) [\(e.strength ?? "unrated")]\(e.evidence.verified ? "" : " [unverified]")") }
+            for e in h.contradicting { print("    − \(e.evidence.title) [\(e.strength ?? "unrated")]\(e.evidence.verified ? "" : " [unverified]")") }
+        }
+        for kind in [RecordKind.question, .framework, .source, .finding, .counterargument, .manuscript] where !d.records(kind).isEmpty {
+            print("\n\(kind.pluralTitle)")
+            d.records(kind).forEach { print("  " + line($0)) }
+        }
+        if !d.unverified.isEmpty { print("\n\(d.unverified.count) unverified records in this dossier.") }
+
+    case "evidence":
+        let r = try resolve(rest.first)
+        let items = try store.evidence(for: r.id)
+        if json {
+            struct Out: Encodable { let claim: Ref; let balance: EvidenceBalance; let evidence: [EvidenceRef] }
+            print(jsonString(Out(claim: Ref(r), balance: EvidenceBalance(items), evidence: items.map(EvidenceRef.init))))
+            break
+        }
+        print(line(r))
+        for e in items {
+            print("  \(e.supports ? "+" : "−") \(e.evidence.displayTitle) [\(e.link.strength?.rawValue ?? "unrated")] \(e.link.locator) \(e.link.note)")
+        }
+
+    case "duplicates":
+        let found = try store.duplicateCandidates(threshold: opt("threshold").flatMap(Double.init) ?? 0.6,
+                                                  kinds: kindOption().map { [$0] })
+        if json {
+            struct Dup: Encodable { let a: Ref, b: Ref, score: Double, reason: String }
+            print(jsonString(found.map { Dup(a: Ref($0.a), b: Ref($0.b), score: $0.score, reason: $0.reason) }))
+            break
+        }
+        for d in found { print("\(String(format: "%.2f", d.score))  \(d.reason)\n   \(line(d.a))\n   \(line(d.b))") }
+        if found.isEmpty { print("No likely duplicates.") }
+
+    case "history":
+        let r = try resolve(rest.first)
+        let revs = try store.revisions(of: r.id)
+        if json { print(jsonString(revs)); break }
+        for v in revs {
+            print("\(v.id.prefix(8))  \(v.createdAt.formatted(date: .abbreviated, time: .shortened))  \(v.reason)\(v.label.isEmpty ? "" : " “\(v.label)”")  \(v.wordCount) words  by \(v.author)")
+        }
+
+    case "deleted":
+        let revs = try store.deletedRecords()
+        if json { print(jsonString(revs)); break }
+        for v in revs { print("\(v.id.prefix(8))  [\(v.kind.title)] \(v.title)  deleted \(v.createdAt.formatted())") }
+
+    case "desk":
+        let d = try store.desk()
+        if json {
+            struct DeskOut: Encodable { let dossiers, manuscripts, inbox, studying: [Ref]; let pending_proposals, unverified, total: Int }
+            print(jsonString(DeskOut(dossiers: d.dossiers.map(Ref.init), manuscripts: d.manuscripts.map(Ref.init),
+                                     inbox: d.inbox.map(Ref.init), studying: d.studying.map(Ref.init),
+                                     pending_proposals: d.pendingProposals, unverified: d.unverified, total: d.totalRecords)))
+            break
+        }
+        for (title, records) in [("Dossiers", d.dossiers), ("Manuscripts", d.manuscripts), ("Studying", d.studying), ("Inbox", d.inbox)]
+        where !records.isEmpty {
+            print("\n\(title)")
+            records.forEach { print("  " + line($0)) }
+        }
+        print("\n\(d.totalRecords) records · \(d.inboxCount) in inbox · \(d.pendingProposals) proposals to review · \(d.unverified) unverified")
+
     case "dashboard":
         let d = try store.dashboard()
         let sections: [(String, [Record])] = [("Objectives", d.objectives), ("Projects", d.projects),
@@ -97,17 +288,189 @@ do {
             records.forEach { print("  " + line($0)) }
         }
         print("\n\(d.totalRecords) records")
+
+    case "kinds":
+        if json {
+            print(jsonString(RecordKind.allCases.map { ["kind": $0.rawValue, "title": $0.title, "area": $0.area.rawValue,
+                                                         "statuses": $0.statuses.joined(separator: "|"),
+                                                         "fields": $0.fields.map(\.key).joined(separator: ",")] }))
+            break
+        }
+        for area in Area.allCases { print("\(area.title): " + area.kinds.map(\.rawValue).joined(separator: ", ")) }
+        print("\nEpistemic: " + Epistemic.allCases.map(\.rawValue).joined(separator: ", "))
+        print("Source types: " + SourceType.allCases.map(\.rawValue).joined(separator: ", "))
+
+    case "relations":
+        if json { print(jsonString(Relation.allCases.map { ["relation": $0.rawValue, "forward": $0.forward, "inverse": $0.inverse] })); break }
+        for r in Relation.allCases { print("\(r.rawValue): \(r.forward) / \(r.inverse)") }
+        print("\nEvidence strength: " + EvidenceStrength.allCases.map(\.rawValue).joined(separator: ", "))
+
+    // MARK: Propose
+    case "propose":
+        guard let agentName = agent, !agentName.isEmpty else { fail("Proposals need an agent name: --agent NAME or CORTEX_AGENT.") }
+        let rationale = opt("rationale") ?? ""
+        if let file = opt("json-file") {
+            let data = file == "-" ? FileHandle.standardInput.readDataToEndOfFile() : try Data(contentsOf: URL(fileURLWithPath: file))
+            struct Input: Decodable { let action: Proposal.Action; let target_id: String?; let payload: ProposalPayload; let rationale: String? }
+            let input = try JSONDecoder().decode(Input.self, from: data)
+            try submit(Proposal(agent: agentName, action: input.action, targetID: try input.target_id.map { try resolve($0).id },
+                                payload: input.payload, rationale: input.rationale ?? rationale))
+            break
+        }
+        guard let sub = rest.first else { fail("propose note|evidence|link|update|revision …") }
+        let args = Array(rest.dropFirst())
+        switch sub {
+        case "note", "record":
+            guard let title = opt("title") else { fail("propose note needs --title") }
+            let links = try (options["link"] ?? []).map { spec -> ProposedLink in
+                let parts = spec.split(separator: ":", maxSplits: 1).map(String.init)
+                return ProposedLink(to: try resolve(parts[0]).id, relation: parts.count > 1 ? parts[1] : "related")
+            }
+            try submit(Proposal(agent: agentName, action: .createRecord,
+                                payload: ProposalPayload(kind: kindOption()?.rawValue ?? "note", title: title, body: opt("body"),
+                                                         fields: fieldsOption(), tags: options["tag"], epistemic: opt("epistemic"),
+                                                         links: links.isEmpty ? nil : links),
+                                rationale: rationale))
+        case "evidence", "link":
+            guard args.count >= 2 else { fail("propose \(sub) <from-id> <to-id> --relation r") }
+            let from = try resolve(args[0]), to = try resolve(args[1])
+            try submit(Proposal(agent: agentName, action: sub == "evidence" ? .addEvidence : .link,
+                                payload: ProposalPayload(from: from.id, to: to.id,
+                                                         relation: opt("relation") ?? (sub == "evidence" ? "supports" : "related"),
+                                                         strength: opt("strength"), locator: opt("locator"), note: opt("note")),
+                                rationale: rationale))
+        case "update":
+            let target = try resolve(args.first)
+            try submit(Proposal(agent: agentName, action: .updateRecord, targetID: target.id,
+                                payload: ProposalPayload(title: opt("title"), body: opt("body"), fields: fieldsOption(),
+                                                         tags: options["tag"], epistemic: opt("epistemic")),
+                                rationale: rationale))
+        case "revision":
+            let target = try resolve(args.first)
+            let body = try opt("body-file").map { try String(contentsOfFile: $0, encoding: .utf8) } ?? opt("body")
+            try submit(Proposal(agent: agentName, action: .reviseManuscript, targetID: target.id,
+                                payload: ProposalPayload(title: opt("title"), body: body), rationale: rationale))
+        default:
+            fail("unknown proposal type \(sub)")
+        }
+
+    case "proposals":
+        let status = opt("status") ?? "pending"
+        let list = try store.proposals(status: status == "all" ? nil : Proposal.Status(rawValue: status))
+        if json { print(jsonString(list)); break }
+        for p in list {
+            print("\(p.id.prefix(8))  \(p.status.rawValue)  \(p.action.title)  by \(p.agent)  \(p.payload.title ?? p.targetID ?? "")  — \(p.rationale)")
+        }
+        if list.isEmpty { print("No \(status) proposals.") }
+
+    case "accept", "reject":
+        fail("Proposals are accepted or rejected by a person in the CORTEX app (Review ▸ Agent Proposals).")
+
+    // MARK: Write
+    case "capture":
+        requireHuman(command)
+        guard let r = QuickCapture.parse(rest.joined(separator: " ")) else { fail("nothing to capture") }
+        var record = r
+        record.origin = "cli"
+        let saved = try store.save(record)
+        if json { emit([saved]) } else { print(line(saved)) }
+
+    case "link":
+        requireHuman(command)
+        guard rest.count >= 2 else { fail("link <from-id> <to-id> [relation]") }
+        let relation = rest.count > 2 ? (Relation(rawValue: rest[2]) ?? .related) : .related
+        let a = try resolve(rest[0]), b = try resolve(rest[1])
+        try store.link(a.id, to: b.id, as: relation, strength: opt("strength").flatMap(EvidenceStrength.init(rawValue:)),
+                       locator: opt("locator") ?? "", note: opt("note") ?? "")
+        print("\(a.displayTitle) — \(relation.forward) → \(b.displayTitle)")
+
+    case "restore":
+        requireHuman(command)
+        guard let id = rest.first else { fail("restore <revision-id>") }
+        let match = try store.db.query("SELECT id FROM revisions WHERE id LIKE ? LIMIT 2", [.text(id + "%")])
+        guard match.count == 1, let full = match[0]["id"]?.string else { fail("no unique revision \(id)") }
+        let r = try store.restore(full)
+        print("Restored: " + line(r))
+
+    case "import":
+        requireHuman(command)
+        guard let path = rest.first else { fail("import <folder>") }
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        var o = MarkdownBridge.ImportOptions(defaultKind: kindOption() ?? .note, tags: options["tag"] ?? [], dryRun: flag("dry-run"))
+        if let target = opt("link-to") { o.linkTo = try resolve(target).id }
+        if let r = opt("relation") { o.relation = Relation(rawValue: r) ?? .partOf }
+        let format = opt("format") ?? (MarkdownBridge.looksLikeNotion(url) ? "notion" : "markdown")
+        let report = format == "notion" ? try NotionImporter(store: store).importExport(url, options: o)
+            : try MarkdownBridge(store: store).importFolder(url, options: o)
+        if json { print(jsonString(["format": format, "created": "\(report.created)", "updated": "\(report.updated)",
+                                    "links": "\(report.links)", "dry_run": "\(o.dryRun)"])); break }
+        print("\(o.dryRun ? "Would import" : "Imported") (\(format)): \(report.created) new, \(report.updated) updated, \(report.links) links"
+              + (report.skipped.isEmpty ? "" : ", skipped \(report.skipped.count)"))
+        if o.dryRun { report.titles.prefix(40).forEach { print("  " + $0) } }
+
+    case "import-bibtex":
+        requireHuman(command)
+        guard let path = rest.first else { fail("import-bibtex <file.bib>") }
+        var o = MarkdownBridge.ImportOptions(tags: options["tag"] ?? [], dryRun: flag("dry-run"), sourcesVerified: flag("checked"))
+        if let target = opt("link-to") { o.linkTo = try resolve(target).id; o.relation = .related }
+        let report = try BibTeX.importFile(URL(fileURLWithPath: (path as NSString).expandingTildeInPath), into: store, options: o)
+        print("\(o.dryRun ? "Would import" : "Imported") \(report.created) new and \(report.updated) updated sources.")
+
+    case "fixtures":
+        requireHuman(command)
+        switch rest.first {
+        case "load": print("Loaded: " + line(try ResearchFixtures.load(into: store)))
+        case "remove": print("Removed \(try ResearchFixtures.remove(from: store)) fixture records (restorable via `cortex deleted`).")
+        default: fail("fixtures load|remove")
+        }
+
+    // MARK: Output
     case "export":
         guard let path = rest.first else { fail("export <folder>") }
         let report = try MarkdownBridge(store: store).export(to: URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
         print("Exported \(report.written) records to \(report.folder.path)")
-    case "import":
-        guard let path = rest.first else { fail("import <folder>") }
-        let r = try MarkdownBridge(store: store).importFolder(URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
-        print("Imported: \(r.created) new, \(r.updated) updated, \(r.links) links" + (r.skipped.isEmpty ? "" : ", skipped \(r.skipped.count)"))
-    case "kinds":
-        for area in Area.allCases { print("\(area.title): " + area.kinds.map(\.rawValue).joined(separator: ", ")) }
-    case "help", "-h", "--help":
+
+    case "render":
+        let m = try resolve(rest.first)
+        guard m.kind == .manuscript else { fail("\(m.displayTitle) is not a manuscript") }
+        var renderer = ManuscriptRenderer(store: store)
+        renderer.mediaURL = { a in
+            (try? Data(contentsOf: store.fileURL(for: a))).map { "data:\(a.mime);base64,\($0.base64EncodedString())" } ?? ""
+        }
+        let rendered = try renderer.render(m)
+        if let out = opt("html") { try HTMLDocument.standalone(rendered).write(toFile: out, atomically: true, encoding: .utf8) }
+        if let out = opt("markdown") { try rendered.resolvedMarkdown.write(toFile: out, atomically: true, encoding: .utf8) }
+        if opt("html") == nil && opt("markdown") == nil { print(rendered.resolvedMarkdown) }
+        if !rendered.unresolvedKeys.isEmpty {
+            FileHandle.standardError.write("Unresolved citations: \(rendered.unresolvedKeys.joined(separator: ", "))\n".data(using: .utf8)!)
+        }
+
+    case "publication":
+        guard rest.count >= 2 else { fail("publication issues|preview|status <manuscript-id>") }
+        let m = try resolve(rest[1])
+        let service = PublicationService(store: store)
+        switch rest[0] {
+        case "issues":
+            let issues = try service.issues(for: m)
+            if json { print(jsonString(issues.map { ["severity": $0.severity.rawValue, "message": $0.message] })); break }
+            issues.forEach { print("\($0.severity == .blocking ? "✗" : "!") \($0.message)") }
+            if issues.isEmpty { print("Ready for approval.") }
+        case "preview":
+            let p = try service.prepare(m.id)
+            print(p.previewJSON)
+            FileHandle.standardError.write("sha256 \(p.sha256)  revision \(p.payload.revision)  \(p.json.count) bytes\n".data(using: .utf8)!)
+        case "status":
+            let s = try store.publicationState(m.id)
+            if json { print(jsonString(s)); break }
+            print("\(m.displayTitle): \(m.status); published revision \(s.revisionNumber)\(s.publicURL.map { " at \($0)" } ?? "")")
+            for e in try store.publicationEvents(of: m.id) {
+                print("  \(e.createdAt.formatted())  \(e.action)  r\(e.revisionNumber)  \(e.mode)  \(e.httpStatus.map(String.init) ?? "")  \(e.message)")
+            }
+        default:
+            fail("publication issues|preview|status <manuscript-id>")
+        }
+
+    case "help", "-h":
         print(usage)
     default:
         fail("unknown command \(command)\n\n\(usage)")

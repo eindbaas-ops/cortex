@@ -8,13 +8,13 @@ struct DashboardView: View {
     @FocusState private var captureFocused: Bool
 
     var body: some View {
-        let d = model.dashboard()
+        let d = { _ = model.revision; return model.perform { try model.store.dashboard() } ?? .init() }()
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(Date().formatted(.dateTime.weekday(.wide).day().month(.wide)))
                         .font(.subheadline).foregroundStyle(.secondary)
-                    Text("Strategic overview").font(.largeTitle.bold())
+                    Text("Strategy & Ventures").font(.largeTitle.bold())
                 }
                 captureBar
 
@@ -55,7 +55,7 @@ struct DashboardView: View {
             }
             .padding(24)
         }
-        .navigationTitle("Dashboard")
+        .navigationTitle("Strategy Overview")
         .navigationSubtitle("\(d.totalRecords) records")
     }
 
@@ -84,7 +84,7 @@ struct DashboardView: View {
                 .frame(maxWidth: 620, alignment: .leading)
             HStack {
                 Button("Load sample workspace") { SampleData.load(into: model) }
-                Button("Import Obsidian folder…") { model.importMarkdown() }
+                Button("Import Obsidian folder…") { model.beginImport(.markdown) }
             }
         }
         .padding(20)

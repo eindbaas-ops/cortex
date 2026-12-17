@@ -1,94 +1,155 @@
-# CORTEX: Personal Strategic Operating System
+# CORTEX 2.0: Research, Thesis & Publication Studio
 
-A native, local-first macOS workspace for entrepreneurial exploration, market intelligence,
-knowledge management and strategic execution. It's SwiftUI on top of SQLite, with no cloud and no accounts.
+A native, local-first macOS workspace for serious interdisciplinary research. It keeps your sources,
+theories, hypotheses and evidence connected, and it treats long-form writing as the centre of the work.
+It takes you from a theory met in a course to a published article without leaving the app.
+
+CORTEX is the private source of truth. Publication goes out deliberately: `CORTEX → n8n → public journal`,
+approved articles only.
 
 ## Run it
 
+Requires macOS 14+ and the Swift toolchain (Command Line Tools are enough; Xcode is not needed).
+
 ```bash
-scripts/bundle.sh             # builds build/Cortex.app (release, ad-hoc signed)
-open build/Cortex.app
-scripts/bundle.sh --install   # also installs ~/Applications/Cortex.app and ~/.local/bin/cortex
-swift run CortexSelfTest      # test suite
+scripts/bundle.sh            # builds build/Cortex.app
+scripts/bundle.sh --install  # also copies it to ~/Applications and links `cortex` into ~/.local/bin
+swift run CortexSelfTest     # the test suite (exit code 1 on failure)
 ```
 
-This needs only the Xcode **Command Line Tools** (Swift 6). Full Xcode isn't required. You can also open
-`Package.swift` in Xcode.
+Data lives in `~/Library/Application Support/Cortex/`: `cortex.sqlite`, `Attachments/`,
+`Backups/` and `Outbox/`. Set `CORTEX_DB=/path/to/file.sqlite` to work on another database, for
+example a disposable copy.
 
-Data lives in `~/Library/Application Support/Cortex/cortex.sqlite`. To point the app or the
-CLI at a different database, set `CORTEX_DB=/path/to/file.sqlite`.
+Choose **Open Example Dossier** on the empty desk to load the illustrative "The Firm" dossier
+(tagged `#fixture`, removable in one step). Its sources are placeholders marked **unverified**.
+Check each against the original before you cite it.
 
-## What's in the MVP
+## The workspace
 
-| Area | Record kinds |
+| Area | What it holds |
 |---|---|
-| Inbox | Note: anything not yet categorised |
-| Strategy (Dashboard) | Objective, Project, Action |
-| Opportunity register | Opportunity, Organisation, Industry Challenge, Market Consultation, Tender |
-| Knowledge capture | Idea, Research Finding, Insight |
-| Venture management | Venture, Hypothesis, Value Proposition, Experiment, Decision |
-| Learning tracker | Course, Certification, Competency |
+| **Research Desk** | Dossiers with their central question, manuscripts in progress, what you are studying, and what waits to be processed. |
+| **Inbox** | Rapid capture (⌘K, or the menu-bar icon): ideas, quotations, links, excerpts. Classify later. |
+| **Research** | Dossiers, research questions, hypotheses, theoretical frameworks, methodologies, findings, counterarguments, case studies. |
+| **Library** | Sources on shelves: papers and chapters, books, legislation and case law, government publications, company reports, websites, lecture and course material, correspondence and interviews. Bibliographic metadata, citation keys, PDF attachments with searchable text, a PDF reader that turns selected passages into annotations with page numbers, and provenance. |
+| **Knowledge Atlas** | Authors, theories, concepts, organisations, industries, processes, markets, regulations, technologies and claims. All are connected by typed relations with backlinks on every record. |
+| **Writing** | The Writing Studio and Publications. |
+| **Education** | Courses, study units, certifications and competencies. From a study unit, **New Theory from This Unit…** records a theory and connects it to a dossier and a hypothesis in one step. |
+| **Review** | Agent proposals, unverified records, unconnected records, recently deleted records. |
+| **Strategy & Ventures** | The 1.0 objectives, opportunities, tenders, ventures and experiments, kept intact in a secondary workspace. |
 
-- **Dashboard**: next actions sorted by urgency, deadlines in the next 45 days, objectives
-  with progress from connected work, active projects, the opportunity/tender pipeline, the inbox,
-  running experiments, learning in progress and recent changes.
-- **Rapid capture** works from the dashboard field, from ⌘K anywhere in the app, or from the menu-bar icon.
-  The syntax is `kind: title #tag !1-3 due:YYYY-MM-DD`, and the first line is the title. Without a prefix,
-  the text lands in the Inbox.
-- **Categorise later**: every record can change kind at any time (editor, or the right-click → Move to menu).
-  Statuses carry over when they're compatible. Fields from the old kind are kept.
-- **Relationships**: any record can be connected to any other record with a typed relation (supports, part of,
-  involves, validates, informs, blocks, related). Connections show from both ends. The *Unconnected*
-  list surfaces records that still need associating.
-- **Search**: SQLite FTS5 with prefix matching over titles, notes, fields and tags. Filters:
-  `#tag` and `kind:tender`, e.g. `quay #infrastructure kind:tender`.
-- **Tags**: from the editor, from capture, or from inline `#tags` in imported notes. Tags appear in the sidebar.
-- **Obsidian interop** (File menu ⇧⌘E / ⇧⌘I):
-  - Export writes `<Area>/<Kind>/<Title>.md` with Obsidian properties (YAML frontmatter) and
-    `[[wikilinks]]` for relationships, so Obsidian's graph view works.
-  - Import reads those files back. Matching uses `cortex_id`, so it's idempotent. It also reads plain vault notes:
-    the kind comes from the `kind:` property or the folder name, `tags` and inline `#tags` become tags,
-    and `[[wikilinks]]` become relationships.
-  - If a record was renamed since the last export, re-exporting moves its file instead of duplicating it.
-  - If you edit in both places, import before you export. Export overwrites the files it owns.
+### Research integrity
+
+- Every record can carry an **epistemic status**: established theory, source material, personal
+  interpretation, hypothesis, empirical evidence, counterevidence, conclusion or unresolved question.
+- **Evidence** is a typed link from a source, annotation, finding or case to a hypothesis or claim. It
+  either supports or contradicts, and records its strength, the exact page or location, and the
+  limitations noted. Hypotheses show the balance of evidence for and against.
+- **Verification** is explicit. Records from imports and agents arrive unverified. A manuscript that cites
+  an unverified source cannot be approved.
+- **CORTEX never invents citations.** `[@key]` resolves only to a source in your library, and the
+  bibliography is built only from stored metadata. Unknown keys are reported, never filled in.
+- **AI-generated material is marked.** Agents can only propose changes. Accepted proposals carry
+  `origin: agent:<name>` and stay unverified until you confirm them.
+
+### Writing Studio
+
+A serif writing column at a comfortable measure, with an outline and a side pane. Shortcuts:
+
+- ⌃⌘F: distraction-free focus mode
+- ⌥⌘1 to ⌥⌘5: side panes for **Details** (abstract, slug, collection, target words), **Preview**
+  (typeset exactly as exported), **Sources** (read a source and its annotations beside your text, cite or
+  quote with one click), **References** (generated bibliography, unresolved keys, unverified sources) and
+  **History** (versions, line-by-line comparison, restore)
+- ⇧⌘C: insert a citation
+- ⌘S: save a named version
+
+The editor supports Markdown with Pandoc citations (`[@coase1937nature, p. 390]`), tables, figures
+(`![Caption](attachment:<id>)`, images attached to the manuscript), `[[record links]]` and
+`%% private notes %%` that never leave CORTEX. Export goes to Markdown or to publication-ready HTML.
+
+### Publications
+
+Draft → Review → Approved → Published → Revised.
+
+- **Approve** pins the current text as a revision. Editing approved text sends it back to Review, and
+  editing published text starts a Revised cycle.
+- **Preview & Publish** shows the exact payload three ways: as readers will see it, as raw JSON, and as
+  a list of what is excluded. It requires you to confirm that payload's SHA-256.
+- The payload is versioned (`cortex.publication/v1`). It carries a stable article id, a revision
+  number, an idempotency key, metadata, the approved content, a public bibliography and only the figures
+  the text uses. It never carries notes, other records, hypotheses, source attachments or credentials.
+- **Dry run** (the default) writes the payload to `Outbox/`. **Live** posts it to your n8n webhook with
+  the credential from the macOS Keychain, over HTTPS only (plain HTTP is allowed only for localhost).
+  Network errors, 429 and 5xx are retried with backoff, and an article is never delivered twice.
+- To try the whole flow locally: `python3 scripts/mock-n8n.py --token test-token`, then set
+  `http://localhost:5678/webhook/cortex` as the webhook URL in Publishing Settings.
+
+### Safety nets
+
+- **Edits from several places can't overwrite each other.** Records carry a version number. If the CLI
+  or an agent changes a record you are editing, the app shows a banner with **Use Theirs** and
+  **Keep Mine**. Nothing is silently lost, and the overwritten text stays in history.
+- **Revision history** keeps autosaved snapshots (at most every 5 minutes while typing), named
+  versions, approvals and every state before a restore.
+- **Deleted records**, including their connections, can be restored from Review ▸ Recently Deleted.
+- **Schema migrations** back up the database to `Backups/` before changing it.
+
+## Bringing in your own material
+
+File ▸ Import, or `cortex import`:
+
+- **Markdown / Obsidian folders.** Kind comes from a `kind:` property or the folder name (e.g. `Theories/`).
+- **Notion exports** (Markdown & CSV). Properties such as Type, Tags, Status, Authors and Year are mapped.
+  Links between pages become connections, and sub-pages become parts of their parent.
+- **BibTeX** (from Zotero or similar). Each entry becomes a source with its citation key. Entries stay
+  unverified unless you tick "I have checked these entries" (`--checked` on the CLI).
+
+Each import can attach everything to a dossier or course, add tags, and **Preview** first (`--dry-run`).
+Importing again updates records instead of duplicating them.
+
+**Keep private material out of this repository.** `.gitignore` excludes `private/`, `imports/`,
+`vault/`, `*.bib`, `*.pdf` and databases. Your research lives in the database under
+`~/Library/Application Support/Cortex`, not in the source tree.
+
+## Agents
+
+The `cortex` CLI is the integration surface for agents: search, retrieve dossiers and sources,
+summarise, find duplicates, and propose notes, evidence, links and manuscript revisions. All of it
+returns JSON, and agents only ever propose. See [docs/AGENTS.md](docs/AGENTS.md) for the contract.
+
+```bash
+cortex search "transaction costs kind:theory" --json
+cortex summary <dossier-id> --json
+CORTEX_AGENT=assistant cortex propose evidence <source-id> <hypothesis-id> --relation supports --strength moderate --locator "p. 12"
+```
 
 ## Architecture
 
 ```
-CortexDomain    value types: RecordKind (kinds, statuses, fields), Record, Link, Relation, QuickCapture
-CortexStore     SQLite wrapper, schema migrations, RecordStore (CRUD, tags, links, FTS search, dashboard)
-CortexMarkdown  Frontmatter parser/renderer, MarkdownBridge (export/import)
-CortexApp       SwiftUI app (AppModel + views); depends on the three modules above
-cortex          CLI over the same store
-CortexSelfTest  executable test suite
+CortexDomain    Records, kinds, relations, epistemic model, proposals, revisions (no dependencies)
+CortexStore     SQLite + FTS5: migrations, optimistic concurrency, history, attachments,
+                proposals, evidence and dossier queries, publication state, fixtures
+CortexMarkdown  Obsidian export/import, Notion importer, BibTeX importer
+CortexWriting   Citations, bibliography, safe Markdown→HTML, manuscript renderer, outline, diff
+CortexPublish   Publication service (checks, approval), versioned payload, n8n publisher, Keychain
+CortexApp       SwiftUI app
+cortex          CLI for people, scripts and agents
+CortexSelfTest  Executable test suite
 ```
 
-- There is **one record table plus kinds**, not a table per module. This is what lets anything be captured
-  first and associated or re-categorised later. Kind-specific data lives in a `fields` JSON column,
-  defined per kind in `RecordKind.fields`.
-- **Adding a kind** takes one case in `RecordKind` with its area, statuses and fields. No migration is needed.
-- **Schema changes** go through `PRAGMA user_version` steps in `RecordStore.migrate()`.
-- **Extensibility for APIs and agents**: `RecordStore` is the single domain API, and the `cortex` CLI exposes
-  it today (`--json` output). An MCP server, Shortcuts actions or importers (e.g. TenderNed feeds) can
-  be added as new targets that depend on `CortexStore` without touching the UI.
+- There is **one record table plus kinds**. This is what lets anything be captured first and associated
+  later. Kind-specific data lives in a `fields` JSON column, defined per kind in `RecordKind.fields`.
+  Adding a kind needs no migration.
+- **Schema changes** go through `PRAGMA user_version` steps in `Migrations.swift` (currently v2), with a
+  backup taken first.
+- **SQLite rather than SwiftData.** SwiftData's macros need full Xcode, whereas raw SQLite gives FTS5,
+  explicit migrations and a file the CLI and agents can open too.
 
-### Why SQLite instead of SwiftData
-SwiftData's `@Model` macros ship with full Xcode, not the Command Line Tools. Raw SQLite also gives
-FTS5 full-text search, a file that other tools (the CLI, agents, backups) can open, and explicit migrations.
+## Known limitations
 
-## CLI
-
-```bash
-cortex capture "tender: Quay wall inspections #infrastructure !2 due:2027-01-10"
-cortex search "quay kind:tender"          # add --json for machine-readable output
-cortex dashboard
-cortex link <from-id> <to-id> supports    # id prefixes from `list` work
-cortex export ~/Obsidian/Vault/Cortex
-cortex import ~/Obsidian/Vault
-```
-
-## Known limitations (MVP)
-- No undo. Deletion asks for confirmation.
-- If the CLI edits a record while that same record is open in the app's editor, the editor's copy wins on the next keystroke.
-- There's no system-wide capture hotkey yet. Use the menu-bar icon.
-- There's no app icon yet.
+- Citation formatting is a single APA-like author-date style.
+- The Notion importer reads the Markdown export, not the Notion API.
+- Live publishing has been tested against the local mock, not yet a real n8n instance.
+- There's no system-wide capture hotkey (use the menu-bar icon) and no app icon.

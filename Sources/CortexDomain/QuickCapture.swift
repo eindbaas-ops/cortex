@@ -6,7 +6,8 @@ import Foundation
 ///     "idea: subscription model for asset inspections #ventures"
 ///     "action: call Dana about pilot\nShe mentioned budget in Q2"
 ///
-/// - An optional `kind:` prefix sets the kind (`idea:`, `tender:`, `todo:` …); otherwise `.note`.
+/// - An optional `kind:` prefix sets the kind (`theory:`, `q:`, `hyp:`, `quote:`, `source:` …); otherwise `.note`.
+/// - A bare URL becomes a `.weblink`.
 /// - `#tag` tokens become tags. `!1`–`!3` sets priority. `due:YYYY-MM-DD` sets a due date.
 /// - The first line is the title, the remainder the body.
 public enum QuickCapture {
@@ -47,7 +48,14 @@ public enum QuickCapture {
         tags += inlineTags(in: body)
 
         if titleLine.isEmpty { titleLine = body.isEmpty ? "Untitled" : String(body.prefix(60)) }
-        return Record(kind: kind, title: titleLine, body: body, priority: priority, dueDate: due, tags: tags)
+        var fields: [String: String] = [:]
+        // A bare URL becomes a link to process later.
+        if !titleLine.contains(" "), let url = URL(string: titleLine), url.scheme == "http" || url.scheme == "https" {
+            if kind == defaultKind { kind = .weblink }
+            fields["url"] = titleLine
+            titleLine = url.host.map { $0 + url.path } ?? titleLine
+        }
+        return Record(kind: kind, title: titleLine, body: body, priority: priority, dueDate: due, fields: fields, tags: tags)
     }
 
     /// `#tags` that appear as whole words in free text (Obsidian-style).

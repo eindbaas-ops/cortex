@@ -3,3 +3,14 @@ build/
 .swiftpm/
 *.sqlite*
 .DS_Store
+
+# Private research material never belongs in this public repository.
+private/
+imports/
+vault/
+mock-journal/
+Outbox/
+Attachments/
+Backups/
+*.bib
+*.pdf

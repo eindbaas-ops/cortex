@@ -2,30 +2,101 @@ import AppKit
 import CortexDomain
 import CortexMarkdown
 import CortexStore
+import CortexWriting
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SidebarItem: Hashable {
-    case dashboard
-    case all
-    case unconnected
+    case desk
+    case inbox
     case kind(RecordKind)
+    case library
+    case shelf(SourceType.Shelf)
+    case publications
+    case proposals
+    case unverified
+    case unconnected
+    case deleted
+    case strategy
     case tag(String)
+    case all
 
     var title: String {
         switch self {
-        case .dashboard: "Dashboard"
-        case .all: "All Records"
+        case .desk: "Research Desk"
+        case .inbox: "Inbox"
+        case .kind(let k): k.pluralTitle
+        case .library: "All Sources"
+        case .shelf(let s): s.title
+        case .publications: "Publications"
+        case .proposals: "Agent Proposals"
+        case .unverified: "Unverified"
         case .unconnected: "Unconnected"
-        case .kind(let k): k == .note ? "Inbox" : k.pluralTitle
+        case .deleted: "Recently Deleted"
+        case .strategy: "Strategy Overview"
         case .tag(let t): "#" + t
+        case .all: "All Records"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .desk: "rectangle.split.2x1"
+        case .inbox: "tray"
+        case .kind(let k): k.symbol
+        case .library: "books.vertical"
+        case .shelf(let s): s.symbol
+        case .publications: "newspaper"
+        case .proposals: "sparkles"
+        case .unverified: "exclamationmark.shield"
+        case .unconnected: "circle.dashed"
+        case .deleted: "trash"
+        case .strategy: "scope"
+        case .tag: "number"
+        case .all: "square.stack.3d.up"
         }
     }
 
     /// Kind given to records created from this list.
     var newRecordKind: RecordKind {
-        if case .kind(let k) = self { return k }
-        return .note
+        switch self {
+        case .kind(let k): k
+        case .library, .shelf: .source
+        case .publications: .manuscript
+        default: .note
+        }
+    }
+
+    /// Lists with their own content view instead of the generic record list.
+    var isSpecialView: Bool {
+        switch self {
+        case .desk, .publications, .proposals, .deleted, .strategy: true
+        default: false
+        }
+    }
+}
+
+enum StudioPane: String, CaseIterable, Identifiable {
+    case details, preview, sources, references, history
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .details: "Details"
+        case .preview: "Preview"
+        case .sources: "Sources"
+        case .references: "References"
+        case .history: "History"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .details: "info.circle"
+        case .preview: "doc.richtext"
+        case .sources: "books.vertical"
+        case .references: "text.book.closed"
+        case .history: "clock.arrow.circlepath"
+        }
     }
 }
 
@@ -36,12 +107,23 @@ final class AppModel {
     let store: RecordStore
     private(set) var revision = 0
 
-    var selection: SidebarItem? = .dashboard { didSet { searchText = "" } }
+    var selection: SidebarItem? = .desk { didSet { if oldValue != selection { searchText = ""; selectedRecordID = nil } } }
     var selectedRecordID: RecordID?
+    var selectedProposalID: String?
+    var selectedRevisionID: String?
     var searchText = ""
     var showCapture = false
     var linkingRecordID: RecordID?
+    var evidenceTargetID: RecordID?
+    var importRequest: ImportRequest?
+    var showPublishingSettings = false
     var message: String?
+    /// Writing Studio: hides sidebar, list and side pane.
+    var focusMode = false
+    var studioPane: StudioPane? = .details
+    var showOutline = true
+    /// Commands sent to the open manuscript editor (insert citation, figure, …).
+    let studio = StudioCommands()
 
     init(store: RecordStore) {
         self.store = store
@@ -52,7 +134,12 @@ final class AppModel {
 
     static func live() -> AppModel {
         do {
-            return AppModel(store: try RecordStore(path: try RecordStore.defaultPath()))
+            let store = try RecordStore(path: try RecordStore.defaultPath())
+            let model = AppModel(store: store)
+            if let backup = store.migrationBackup {
+                model.message = "CORTEX updated your database to the 2.0 format. A copy of the previous version is in \(backup.path)."
+            }
+            return model
         } catch {
             let model = AppModel(store: try! RecordStore.inMemory())
             model.message = "Could not open the database, using a temporary one.\n\(error)"
@@ -76,19 +163,29 @@ final class AppModel {
     func records(for item: SidebarItem?) -> [Record] {
         _ = revision
         let query = searchText.trimmingCharacters(in: .whitespaces)
+        func searched(_ base: [Record]) throws -> [Record] {
+            guard !query.isEmpty else { return base }
+            let ids = Set(try store.search(query, limit: 2000).map(\.id))
+            return base.filter { ids.contains($0.id) }
+        }
         return perform {
             switch item ?? .all {
-            case .dashboard, .all:
-                return query.isEmpty ? try store.records() : try store.search(query)
-            case .unconnected:
-                let base = try store.unconnected(limit: 500)
-                guard !query.isEmpty else { return base }
-                let ids = Set(try store.search(query).map(\.id))
-                return base.filter { ids.contains($0.id) }
+            case .inbox:
+                return try searched(try store.records(.init(kinds: Area.inbox.kinds)))
             case .kind(let k):
                 return query.isEmpty ? try store.records(kind: k) : try store.search(query, kinds: [k])
+            case .library:
+                return query.isEmpty ? try store.records(kind: .source) : try store.search(query, kinds: [.source])
+            case .shelf(let shelf):
+                return try searched(try store.records(.init(kinds: [.source], sourceTypes: shelf.types)))
+            case .unverified:
+                return try searched(try store.records(.init(unverifiedOnly: true)))
+            case .unconnected:
+                return try searched(try store.unconnected(limit: 500))
             case .tag(let t):
                 return try store.search("#\(t) \(query)")
+            case .all, .desk, .publications, .proposals, .deleted, .strategy:
+                return query.isEmpty ? try store.records() : try store.search(query)
             }
         } ?? []
     }
@@ -104,9 +201,14 @@ final class AppModel {
         return perform { try store.connections(of: id) } ?? []
     }
 
-    func dashboard() -> RecordStore.Dashboard {
+    func evidence(_ id: RecordID) -> [EvidenceItem] {
         _ = revision
-        return perform { try store.dashboard() } ?? .init()
+        return perform { try store.evidence(for: id) } ?? []
+    }
+
+    func attachments(_ id: RecordID) -> [Attachment] {
+        _ = revision
+        return perform { try store.attachments(of: id) } ?? []
     }
 
     func tags() -> [(name: String, count: Int)] {
@@ -119,27 +221,52 @@ final class AppModel {
         return perform { try store.count(kind: kind) } ?? 0
     }
 
+    func count(_ item: SidebarItem) -> Int {
+        _ = revision
+        return perform { () -> Int in
+            switch item {
+            case .inbox: return try store.records(.init(kinds: Area.inbox.kinds, includeDone: false)).count
+            case .library: return try store.count(kind: .source)
+            case .shelf(let s): return try store.records(.init(kinds: [.source], sourceTypes: s.types)).count
+            case .proposals: return try store.proposals(status: .pending).count
+            case .unverified: return try store.count(where: "verified = 0")
+            case .kind(let k): return try store.count(kind: k)
+            default: return 0
+            }
+        } ?? 0
+    }
+
+    func dossiers() -> [Record] {
+        _ = revision
+        return perform { try store.records(.init(kinds: [.dossier], includeDone: false)) } ?? []
+    }
+
     // MARK: Commands
 
     @discardableResult
     func capture(_ text: String, defaultKind: RecordKind = .note, open: Bool = false) -> Record? {
         guard let parsed = QuickCapture.parse(text, defaultKind: defaultKind),
               let saved = perform({ try store.save(parsed) }) else { return nil }
-        if open { selectedRecordID = saved.id }
+        if open { self.open(saved.id) }
         return saved
     }
 
-    func newRecord() {
-        let kind = selection?.newRecordKind ?? .note
+    func newRecord(kind: RecordKind? = nil) {
+        let kind = kind ?? selection?.newRecordKind ?? .note
         var r = Record(kind: kind, title: "")
         if case .tag(let t) = selection { r.tags = [t] }
+        if case .shelf(let s) = selection { r.fields["sourceType"] = s.types[0].rawValue }
+        if kind == .source, r.fields["sourceType"] == nil { r.fields["sourceType"] = SourceType.paper.rawValue }
+        if let saved = perform({ try store.save(r) }) { open(saved.id) }
+    }
+
+    func newManuscript() {
+        let r = Record(kind: .manuscript, title: "Untitled manuscript", body: "## Introduction\n\n")
         if let saved = perform({ try store.save(r) }) {
-            if selection == .dashboard || selection == .unconnected { selection = .kind(kind) }
+            selection = .kind(.manuscript)
             selectedRecordID = saved.id
         }
     }
-
-    func save(_ record: Record) { perform { try store.save(record) } }
 
     func delete(_ id: RecordID) {
         perform { try store.delete(id) }
@@ -149,12 +276,83 @@ final class AppModel {
     func setStatus(_ record: Record, _ status: String) {
         var r = record
         r.status = status
-        save(r)
+        perform { try store.save(r) }
     }
 
-    func open(_ id: RecordID) { selectedRecordID = id }
+    func change(_ record: Record, to kind: RecordKind) {
+        var r = record
+        r.change(kind: kind)
+        perform { try store.save(r) }
+    }
 
-    // MARK: Markdown
+    /// Shows a record, switching list if the current one does not contain it.
+    func open(_ id: RecordID) {
+        guard let r = record(id) else { return }
+        if let sel = selection, !sel.isSpecialView, records(for: sel).contains(where: { $0.id == id }) {
+            selectedRecordID = id
+            return
+        }
+        selection = r.kind.area == .library ? .library : (r.kind.area == .inbox ? .inbox : .kind(r.kind))
+        selectedRecordID = id
+    }
+
+    func addToDossier(_ record: Record, dossier: Record) {
+        let relation: Relation = [.theory, .framework, .concept, .author, .organisation, .industry, .market,
+                                  .technology, .regulation, .process].contains(record.kind) ? .appliesTo : .partOf
+        perform { try store.link(record.id, to: dossier.id, as: relation) }
+    }
+
+    func setVerified(_ record: Record, _ verified: Bool) {
+        var r = record
+        r.verified = verified
+        perform { try store.save(r) }
+    }
+
+    func attachFile(to recordID: RecordID) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.message = "Choose files to keep with this record (PDFs are indexed for search)."
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls { perform { try store.addAttachment(from: url, to: recordID) } }
+    }
+
+    func openReader(_ attachment: Attachment) {
+        NSWorkspace.shared.open(store.fileURL(for: attachment))
+    }
+
+    // MARK: Import / export
+
+    struct ImportRequest: Identifiable {
+        enum Format: String { case markdown = "Markdown / Obsidian", notion = "Notion export", bibtex = "BibTeX" }
+        let id = UUID()
+        var format: Format
+        var url: URL
+    }
+
+    func beginImport(_ format: ImportRequest.Format) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = format != .bibtex
+        panel.canChooseFiles = format == .bibtex
+        if format == .bibtex { panel.allowedContentTypes = [UTType(filenameExtension: "bib") ?? .plainText, .plainText] }
+        panel.prompt = "Choose"
+        panel.message = switch format {
+        case .markdown: "Choose a folder of Markdown files (an Obsidian vault, a course folder or a CORTEX export)."
+        case .notion: "Choose the unzipped folder of a Notion “Markdown & CSV” export."
+        case .bibtex: "Choose a .bib file exported from Zotero, Mendeley or another reference manager."
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        importRequest = ImportRequest(format: format, url: url)
+    }
+
+    func runImport(_ request: ImportRequest, options: MarkdownBridge.ImportOptions) -> MarkdownBridge.ImportReport? {
+        perform {
+            switch request.format {
+            case .markdown: try MarkdownBridge(store: store).importFolder(request.url, options: options)
+            case .notion: try NotionImporter(store: store).importExport(request.url, options: options)
+            case .bibtex: try BibTeX.importFile(request.url, into: store, options: options)
+            }
+        }
+    }
 
     func exportMarkdown() {
         let panel = NSOpenPanel()
@@ -162,27 +360,52 @@ final class AppModel {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Export Here"
-        panel.message = "Choose a folder, e.g. a folder inside your Obsidian vault. CORTEX writes one Markdown file per record."
+        panel.message = "Exports your whole private workspace as Markdown (one file per record). Use Publications to publish articles."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         if let report = perform({ try MarkdownBridge(store: store).export(to: url) }) {
             message = "Exported \(report.written) records to \(url.path)."
         }
     }
 
-    func importMarkdown() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.prompt = "Import"
-        panel.message = "Choose a folder of Markdown files (an Obsidian vault or a previous CORTEX export)."
+    func exportManuscript(_ id: RecordID, html: Bool) {
+        guard let m = record(id) else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = (m.fields["slug"].flatMap { $0.isEmpty ? nil : $0 } ?? MarkdownBridge.sanitise(m.title)) + (html ? ".html" : ".md")
+        panel.message = html ? "Standalone HTML with figures embedded and references formatted." : "Markdown with citations resolved and a References section."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        if let r = perform({ try MarkdownBridge(store: store).importFolder(url) }) {
-            message = "Imported \(r.created) new and \(r.updated) updated records, \(r.links) relationships."
-                + (r.skipped.isEmpty ? "" : "\nSkipped: \(r.skipped.joined(separator: ", "))")
+        perform {
+            let rendered = try embeddedRenderer().render(m)
+            let text = html ? HTMLDocument.standalone(rendered) : "# \(m.title)\n\n" + rendered.resolvedMarkdown
+            try text.write(to: url, atomically: true, encoding: .utf8)
         }
+    }
+
+    /// Renderer whose figures are inlined as data URIs (for previews and single-file exports).
+    func embeddedRenderer() -> ManuscriptRenderer {
+        var r = ManuscriptRenderer(store: store)
+        let store = self.store
+        r.mediaURL = { a in
+            (try? Data(contentsOf: store.fileURL(for: a))).map { "data:\(a.mime);base64,\($0.base64EncodedString())" } ?? ""
+        }
+        return r
     }
 
     func revealDatabase() {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: store.db.path)])
     }
+
+    func loadExampleDossier() {
+        if let d = perform({ try ResearchFixtures.load(into: store) }) {
+            selection = .kind(.dossier)
+            selectedRecordID = d.id
+        }
+    }
+}
+
+/// A channel from menus and toolbars to the manuscript text view.
+@MainActor
+final class StudioCommands {
+    var insert: ((String) -> Void)?
+    var scrollTo: ((Int) -> Void)?
+    var selectedText: (() -> String)?
 }

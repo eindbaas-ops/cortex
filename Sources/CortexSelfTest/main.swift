@@ -2,7 +2,9 @@
 // so CORTEX tests itself: `swift run CortexSelfTest`. Exit code 1 on any failure.
 import CortexDomain
 import CortexMarkdown
+import CortexPublish
 import CortexStore
+import CortexWriting
 import Foundation
 
 var failures = 0
@@ -133,7 +135,7 @@ test("markdown export/import round-trips records, tags and links") {
     try source.link(b.id, to: a.id, as: .validates)
     let report = try MarkdownBridge(store: source).export(to: tmp)
     check(report.written == 2, "written")
-    let file = tmp.appendingPathComponent("Ventures/Hypotheses/Ports pay for faster inspections.md")
+    let file = tmp.appendingPathComponent("Ventures/Venture Hypotheses/Ports pay for faster inspections.md")
     let text = try String(contentsOf: file, encoding: .utf8)
     check(text.contains("validated by:: [[Landing page smoke test]]"), "wikilink to sanitised file name")
 
@@ -142,7 +144,7 @@ test("markdown export/import round-trips records, tags and links") {
     check(imported.created == 2 && imported.links == 1, "import report \(imported)")
     let a2 = try target.record(a.id)
     check(a2?.title == a.title && a2?.body == a.body, "title/body: \(String(describing: a2?.body))")
-    check(a2?.status == "Testing" && a2?.priority == 2 && a2?.dueDate == a.dueDate, "status/priority/due")
+    check(a2?.status == "Testing" && a2?.priority == 2 && a2?.dueDate == a.dueDate, "status/priority/due \(String(describing: a2?.status)) \(String(describing: a2?.priority)) \(String(describing: a2?.dueDate)) vs \(String(describing: a.dueDate))")
     check(a2?.fields["belief"] == "Ports value speed: a lot", "fields")
     check(Set(a2?.tags ?? []) == ["ports", "insight"], "tags \(String(describing: a2?.tags))")
     check(try target.connections(of: a.id).first?.label == "validated by", "relation restored")
@@ -175,6 +177,471 @@ test("plain Obsidian notes import with folder kind and wikilinks") {
     check(idea?.body.hasPrefix("Links to") == true, "H1 title stripped")
     check(Set(idea?.tags ?? []) == ["ventures", "robotics"], "tags")
     check(try store.search("market").first?.kind == .note, "default kind")
+}
+
+
+// MARK: - CORTEX 2.0
+
+func scratchDir(_ name: String) throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("cortex-\(name)-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+test("migration v1 → v2 keeps records, ids, tags, links and search, and backs up first") {
+    let dir = try scratchDir("migrate")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let path = dir.appendingPathComponent("cortex.sqlite").path
+    do { // a database exactly as CORTEX 1.0 left it
+        let db = try SQLiteDatabase(path: path)
+        try db.executeScript("""
+        CREATE TABLE records (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 0, due_date REAL, fields TEXT NOT NULL DEFAULT '{}',
+            pinned INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+        CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
+        CREATE TABLE record_tags (record_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+            tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE, PRIMARY KEY (record_id, tag_id));
+        CREATE TABLE links (id TEXT PRIMARY KEY, from_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+            to_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE, relation TEXT NOT NULL, created_at REAL NOT NULL,
+            UNIQUE (from_id, to_id, relation));
+        CREATE VIRTUAL TABLE records_fts USING fts5(record_id UNINDEXED, title, body, extra, tokenize = 'unicode61 remove_diacritics 2');
+        INSERT INTO records VALUES ('v1-venture', 'venture', 'Inspection drones', 'Old body', 'Exploring', 2, NULL, '{"stage":"seed"}', 1, 1000, 2000);
+        INSERT INTO records VALUES ('v1-hyp', 'hypothesis', 'Ports pay per km', '', 'Untested', 0, NULL, '{}', 0, 1000, 2000);
+        INSERT INTO records VALUES ('v1-insight', 'insight', 'Coordination costs fall', 'An insight', '', 0, NULL, '{}', 0, 1000, 2000);
+        INSERT INTO tags VALUES (1, 'ports');
+        INSERT INTO record_tags VALUES ('v1-hyp', 1);
+        INSERT INTO links VALUES ('l1', 'v1-hyp', 'v1-venture', 'partOf', 1500);
+        PRAGMA user_version = 1;
+        """)
+    }
+    let store = try RecordStore(path: path)
+    check(store.migrationBackup != nil && FileManager.default.fileExists(atPath: store.migrationBackup!.path), "backup written")
+    check(try SQLiteDatabase(path: store.migrationBackup!.path).query("PRAGMA user_version").first?["user_version"]?.int == 1, "backup is the v1 file")
+    check(try store.db.query("PRAGMA user_version").first?["user_version"]?.int == RecordStore.schemaVersion, "schema version")
+    let v = try store.record("v1-venture")
+    check(v?.kind == .venture && v?.title == "Inspection drones" && v?.pinned == true && v?.fields["stage"] == "seed", "venture intact")
+    check(v?.kind.area.isSecondary == true, "legacy kinds live in the secondary workspace")
+    let h = try store.record("v1-hyp")
+    check(h?.tags == ["ports"] && h?.kind == .hypothesis, "tags intact")
+    check(try store.connections(of: "v1-hyp").first?.other.id == "v1-venture", "link intact")
+    check(try store.search("coordination").first?.id == "v1-insight", "search rebuilt")
+    check(try store.record("v1-insight")?.verified == true, "existing records count as the owner's own")
+    check(h?.version ?? 0 > 0, "version assigned")
+    // Re-opening does not migrate or back up again.
+    let again = try RecordStore(path: path)
+    check(again.migrationBackup == nil, "no second backup")
+}
+
+test("concurrent edits: a stale save is refused instead of overwriting") {
+    let store = try RecordStore.inMemory()
+    let original = try store.save(Record(kind: .theory, title: "Transaction cost economics"))
+    var cli = original
+    cli.body = "Edited from the CLI"
+    let cliSaved = try store.save(cli)
+    var ui = original // still holds the old version
+    ui.body = "Edited in the app"
+    do {
+        _ = try store.save(ui)
+        check(false, "stale save should conflict")
+    } catch StoreError.conflict(let current) {
+        check(current.body == "Edited from the CLI", "conflict returns the newer copy")
+    }
+    check(try store.record(original.id)?.body == "Edited from the CLI", "newer change kept")
+    var resolved = ui
+    resolved.version = cliSaved.version
+    _ = try store.save(resolved, reason: "conflict")
+    check(try store.record(original.id)?.body == "Edited in the app", "keep-mine after reading the newer version")
+    check(try store.revisions(of: original.id).contains { $0.body == "Edited from the CLI" }, "the overwritten text stays in history")
+}
+
+test("revision history, restore and undelete") {
+    let store = try RecordStore.inMemory()
+    store.revisionInterval = 0
+    var m = try store.save(Record(kind: .manuscript, title: "Essay", body: "First draft"))
+    m.body = "Second draft"
+    m = try store.save(m)
+    _ = try store.checkpoint(m.id, label: "before cuts")
+    m.body = "Third draft"
+    m = try store.save(m)
+    let revs = try store.revisions(of: m.id)
+    check(revs.contains { $0.body == "First draft" }, "autosave snapshot")
+    let named = revs.first { $0.label == "before cuts" }
+    check(named?.body == "Second draft", "named version")
+    let restored = try store.restore(named!.id)
+    check(restored.body == "Second draft", "restore")
+    check(try store.revisions(of: m.id).contains { $0.reason == "before-restore" && $0.body == "Third draft" }, "restore is undoable")
+
+    let a = try store.save(Record(kind: .theory, title: "Agency theory"))
+    let b = try store.save(Record(kind: .researchHypothesis, title: "AI lowers monitoring costs"))
+    try store.link(a.id, to: b.id, as: .informs)
+    try store.delete(a.id)
+    check(try store.record(a.id) == nil, "deleted")
+    let gone = try store.deletedRecords().first { $0.recordID == a.id }
+    check(gone != nil, "listed as deleted")
+    _ = try store.restore(gone!.id)
+    check(try store.record(a.id)?.title == "Agency theory", "undeleted")
+    check(try store.connections(of: a.id).contains { $0.other.id == b.id && $0.link.relation == .informs }, "links restored")
+}
+
+test("manuscript workflow cannot be skipped by editing") {
+    let store = try RecordStore.inMemory()
+    var m = try store.save(Record(kind: .manuscript, title: "Draft", body: "Text"))
+    check(m.status == Workflow.draft, "starts as draft")
+    m.status = Workflow.published
+    check((try? store.save(m)) == nil, "cannot set Published directly")
+    m = try store.record(m.id)!
+    m.status = Workflow.review
+    m = try store.save(m)
+    _ = try store.markApproved(m.id)
+    m = try store.record(m.id)!
+    check(m.status == Workflow.approved, "approved through workflow")
+    m.body = "Text, changed after approval"
+    m = try store.save(m)
+    check(m.status == Workflow.review, "editing approved text sends it back to review")
+}
+
+test("research model: epistemic defaults, evidence with strength and dossier summary") {
+    let store = try RecordStore.inMemory()
+    let theory = try store.save(Record(kind: .theory, title: "Transaction cost economics"))
+    check(theory.epistemic == .establishedTheory, "theory is established theory by default")
+    check(try store.save(Record(kind: .researchHypothesis, title: "H")).epistemic == .hypothesis, "hypothesis default")
+    check(try store.save(Record(kind: .note, title: "n")).epistemic == nil, "notes unclassified")
+    let dossier = try store.save(Record(kind: .dossier, title: "The Firm"))
+    let h = try store.save(Record(kind: .researchHypothesis, title: "AI shifts make-or-buy toward make"))
+    let src = try store.save(Record(kind: .source, title: "Paper", fields: ["sourceType": "paper", "authors": "Doe, J.", "year": "2020"]))
+    let counter = try store.save(Record(kind: .counterargument, title: "Integration costs persist"))
+    try store.link(h.id, to: dossier.id, as: .partOf)
+    try store.link(theory.id, to: dossier.id, as: .appliesTo)
+    try store.link(src.id, to: h.id, as: .supports, strength: .strong, locator: "p. 12", note: "Survey of 200 firms; self-reported")
+    try store.link(counter.id, to: h.id, as: .contradicts, strength: .moderate)
+    let ev = try store.evidence(for: h.id)
+    check(ev.count == 2, "two evidence items")
+    let support = ev.first { $0.supports }
+    check(support?.link.strength == .strong && support?.link.locator == "p. 12" && support?.link.note.contains("self-reported") == true, "strength, page and limitations kept")
+    let balance = EvidenceBalance(ev)
+    check(balance.supporting == 1 && balance.contradicting == 1, "balance")
+    let summary = try store.dossierSummary(dossier.id)
+    check(summary.hypotheses.first?.hypothesis.id == h.id, "hypothesis in dossier")
+    check(summary.records(.theory).first?.id == theory.id, "theory in dossier")
+}
+
+test("agent proposals change nothing until a person accepts") {
+    let store = try RecordStore.inMemory()
+    let h = try store.save(Record(kind: .researchHypothesis, title: "H1"))
+    let note = try store.propose(Proposal(agent: "research-bot", action: .createRecord,
+                                          payload: ProposalPayload(kind: "finding", title: "Firms insource analytics", body: "Summary",
+                                                                   links: [ProposedLink(to: h.id, relation: "supports")]),
+                                          rationale: "From a report the user shared"))
+    check(try store.count(kind: .finding) == 0, "nothing created yet")
+    check(try store.proposals().count == 1, "pending")
+    let createdID = try store.accept(note.id)
+    let created = try store.record(createdID)
+    check(created?.origin == "agent:research-bot" && created?.verified == false, "accepted record is marked AI-suggested and unverified")
+    check(try store.evidence(for: h.id).count == 1, "its link was applied")
+    check(try store.proposals().isEmpty, "no longer pending")
+
+    let m = try store.save(Record(kind: .manuscript, title: "Essay", body: "Original"))
+    let rev = try store.propose(Proposal(agent: "editor-bot", action: .reviseManuscript, targetID: m.id,
+                                         payload: ProposalPayload(body: "Tightened")))
+    try store.reject(rev.id, note: "Keep my voice")
+    check(try store.record(m.id)?.body == "Original", "rejected revision not applied")
+    check((try? store.propose(Proposal(agent: "x", action: .createRecord, payload: ProposalPayload(kind: "manuscript", title: "Auto")))) == nil,
+          "agents cannot create manuscripts")
+}
+
+test("citations resolve only to library sources and the bibliography uses stored metadata") {
+    let groups = Citations.parse("As argued [@coase1937nature, p. 390; @williamson1985economic] and [@simon1947administrative].")
+    check(groups.count == 2 && groups[0].refs.count == 2 && groups[0].refs[0].locator == "p. 390", "parse")
+    check(groups[1].refs.first?.key == "simon1947administrative", "second group")
+    let store = try RecordStore.inMemory()
+    _ = try store.save(Record(kind: .source, title: "The nature of the firm",
+                              fields: ["sourceType": "paper", "authors": "Coase, Ronald H.", "year": "1937", "container": "Economica", "citekey": "coase1937nature"]))
+    let m = try store.save(Record(kind: .manuscript, title: "Essay",
+                                  body: "Firms exist [@coase1937nature, p. 390]. Unknown [@nobody2020].\n%% private reminder %%\nSee [[Some note]]."))
+    let r = try ManuscriptRenderer(store: store).render(m)
+    check(r.bodyHTML.contains("Coase, 1937, p. 390") || r.bodyHTML.contains("Coase 1937, p. 390"), "author-date: \(r.bodyHTML)")
+    check(r.unresolvedKeys == ["nobody2020"], "unknown key reported, not invented")
+    check(r.bibliography.count == 1 && r.bibliography[0].formatted.contains("Economica"), "bibliography from metadata")
+    check(!r.bodyHTML.contains("private reminder") && !r.resolvedMarkdown.contains("private reminder"), "private comments stripped")
+    check(!r.bodyHTML.contains("[[") && r.bodyHTML.contains("Some note"), "wikilinks become plain text")
+    check(Citekey.suggest(authors: "Williamson, Oliver E.", year: "1985", title: "The Economic Institutions of Capitalism") == "williamson1985economic", "citekey")
+}
+
+test("markdown renders safely with tables, figures and outline") {
+    var html = MarkdownHTML()
+    html.imageSource = { $0 == "attachment:fig1" ? "media/fig.png" : nil }
+    let out = html.render("## Make or buy\n\n| A | B |\n|---|---|\n| 1 | <script>x</script> |\n\n![Value chain](attachment:fig1)\n\n- *one*\n- **two**")
+    check(out.contains("<table>") && out.contains("&lt;script&gt;"), "tables escaped")
+    check(out.contains("<figure>") && out.contains("Figure 1."), "figure numbered")
+    check(out.contains("<em>one</em>") && out.contains("<strong>two</strong>"), "inline")
+    let outline = Outline.items("# T\n\nintro\n\n## A\none two\n\n### B\nthree")
+    check(outline.map(\.title) == ["T", "A", "B"] && outline[1].words == 2, "outline")
+    check(TextDiff.summary(TextDiff.lines(from: "a\nb\nc", to: "a\nc\nd")) == (1, 1), "diff")
+}
+
+func preparedFixture() throws -> (RecordStore, RecordID, URL) {
+    let dir = try scratchDir("publish")
+    let store = try RecordStore(path: dir.appendingPathComponent("cortex.sqlite").path)
+    let src = try store.save(Record(kind: .source, title: "The nature of the firm",
+                                    fields: ["sourceType": "paper", "authors": "Coase, Ronald H.", "year": "1937", "citekey": "coase1937nature"],
+                                    verified: false))
+    let h = try store.save(Record(kind: .researchHypothesis, title: "SECRET-HYPOTHESIS unpublished idea"))
+    let note = try store.save(Record(kind: .note, title: "SECRET-NOTE"))
+    let pdf = try store.addAttachment(data: Data("%PDF-1.4 SECRET-PDF".utf8), filename: "paper.pdf", to: src.id)
+    _ = pdf
+    var m = try store.save(Record(kind: .manuscript, title: "Make, Buy or Prompt?",
+                                  body: "## Intro\nFirms exist [@coase1937nature].\n%% SECRET-COMMENT %%\nSee [[SECRET-HYPOTHESIS unpublished idea]].\n\n![Chain](attachment:IMG)",
+                                  fields: ["abstract": "An essay.", "slug": "make-buy-or-prompt"]))
+    try store.link(m.id, to: h.id, as: .related)
+    try store.link(note.id, to: m.id, as: .informs)
+    let img = try store.addAttachment(data: Data([0x89, 0x50, 0x4E, 0x47]), filename: "chain.png", to: m.id)
+    m.body = m.body.replacingOccurrences(of: "attachment:IMG", with: "attachment:\(img.id)")
+    m = try store.save(m)
+    return (store, m.id, dir)
+}
+
+test("publication requires review, verified sources and approval") {
+    let (store, id, dir) = try preparedFixture()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let service = PublicationService(store: store)
+    check(try service.issues(for: store.record(id)!).contains { $0.severity == .blocking }, "unverified cited source blocks")
+    check((try? service.approve(id)) == nil, "cannot approve a draft")
+    var src = try store.source(citekey: "coase1937nature")!
+    src.verified = true
+    _ = try store.save(src)
+    try service.submitForReview(id)
+    _ = try service.approve(id)
+    check(try store.record(id)?.status == Workflow.approved, "approved")
+}
+
+test("publication payload contains only the approved article") {
+    let (store, id, dir) = try preparedFixture()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var src = try store.source(citekey: "coase1937nature")!
+    src.verified = true
+    _ = try store.save(src)
+    let service = PublicationService(store: store)
+    try service.submitForReview(id)
+    _ = try service.approve(id)
+    var m = try store.record(id)!
+    m.fields["abstract"] = "Changed after approval"
+    _ = try store.save(m)
+    check(try store.record(id)?.status == Workflow.review, "metadata edit returns to review")
+    _ = try service.approve(id)
+    let p = try service.prepare(id)
+    let json = String(data: p.json, encoding: .utf8)!
+    for secret in ["SECRET-NOTE", "SECRET-COMMENT", "SECRET-PDF", "[[", "paper.pdf", "Bearer"] {
+        check(!json.contains(secret), "payload leaks \(secret)")
+    }
+    check(!json.contains("SECRET-HYPOTHESIS unpublished idea\"") || p.payload.contentMarkdown.contains("SECRET-HYPOTHESIS"), "only the visible label of an inline link remains")
+    check(p.payload.bibliography.count == 1 && p.payload.media.count == 1 && p.payload.media[0].filename == "chain.png", "references and used figures only")
+    check(p.payload.revision == 1 && p.payload.articleID == id && p.payload.idempotencyKey.hasPrefix("cortex:\(id):r1:"), "versioned identity")
+    check(p.payload.abstract == "Changed after approval", "approved metadata")
+    let again = try service.prepare(id)
+    check(again.sha256 == p.sha256, "deterministic payload")
+}
+
+final class MockTransport: HTTPTransport, @unchecked Sendable {
+    var statuses: [Int]
+    var requests: [URLRequest] = []
+    init(_ statuses: [Int]) { self.statuses = statuses }
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        let status = statuses.isEmpty ? 200 : statuses.removeFirst()
+        let body = status == 200 ? #"{"url":"https://journal.example/make-buy-or-prompt"}"# : "busy"
+        return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+func runAsync(_ work: @escaping () async throws -> Void) throws {
+    var failure: Error?
+    let done = DispatchSemaphore(value: 0)
+    Task { do { try await work() } catch { failure = error }; done.signal() }
+    done.wait()
+    if let failure { throw failure }
+}
+
+test("publishing: dry run, explicit hash, retries and idempotency") {
+    let (store, id, dir) = try preparedFixture()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var src = try store.source(citekey: "coase1937nature")!
+    src.verified = true
+    _ = try store.save(src)
+    let service = PublicationService(store: store)
+    try service.submitForReview(id)
+    _ = try service.approve(id)
+    let prepared = try service.prepare(id)
+
+    try runAsync {
+        let dry = Publisher(store: store, config: PublisherConfig(), transport: MockTransport([]), secret: { nil })
+        let r = try await dry.publish(id, confirmedSHA256: prepared.sha256)
+        if case .dryRun(let url) = r.outcome { check(FileManager.default.fileExists(atPath: url.path), "outbox file") } else { check(false, "dry run") }
+        check(try store.record(id)?.status == Workflow.approved, "dry run does not publish")
+
+        var live = PublisherConfig()
+        live.mode = .live
+        live.endpoint = "https://n8n.example/webhook/cortex"
+        let transport = MockTransport([503, 429, 200])
+        let pub = Publisher(store: store, config: live, transport: transport, secret: { "s3cret" })
+        pub.sleep = { _ in }
+        do {
+            _ = try await pub.publish(id, confirmedSHA256: "not-what-was-previewed")
+            check(false, "hash mismatch must refuse")
+        } catch PublicationError.changedSincePreview {}
+        check(transport.requests.isEmpty, "nothing sent without matching approval")
+        let result = try await pub.publish(id, confirmedSHA256: prepared.sha256)
+        check(result.attempts == 3 && result.outcome == .published(url: "https://journal.example/make-buy-or-prompt"), "retried to success")
+        let req = transport.requests.last!
+        check(req.value(forHTTPHeaderField: "Authorization") == "Bearer s3cret", "auth header")
+        check(req.value(forHTTPHeaderField: "Idempotency-Key") == prepared.payload.idempotencyKey, "idempotency header")
+        check(Set(transport.requests.map { $0.value(forHTTPHeaderField: "Idempotency-Key")! }).count == 1, "same key on every retry")
+        check(!String(data: req.httpBody!, encoding: .utf8)!.contains("s3cret"), "credential not in body")
+        check(try store.record(id)?.status == Workflow.published, "published")
+        let repeatResult = try await pub.publish(id, confirmedSHA256: prepared.sha256)
+        check(repeatResult.outcome == .alreadyPublished && transport.requests.count == 3, "not sent twice")
+        check(try service.prepare(id).sha256 == prepared.sha256, "a published revision's payload stays identical")
+
+        var plain = live
+        plain.endpoint = "http://example.com/hook"
+        check(plain.endpointURL == nil, "plain http refused for remote hosts")
+        plain.endpoint = "http://localhost:5678/webhook/x"
+        check(plain.endpointURL != nil, "http allowed for localhost")
+
+        var m = try store.record(id)!
+        m.body += "\n\nA new paragraph."
+        _ = try store.save(m)
+        check(try store.record(id)?.status == Workflow.revised, "editing published text starts a revision")
+        try service.submitForReview(id)
+        _ = try service.approve(id)
+        check(try service.prepare(id).payload.revision == 2, "next revision number")
+
+        let failing = Publisher(store: store, config: live, transport: MockTransport([400]), secret: { "s3cret" })
+        do {
+            _ = try await failing.publish(id, confirmedSHA256: try service.prepare(id).sha256)
+            check(false, "4xx fails")
+        } catch PublicationError.rejected(let status, _) { check(status == 400, "rejected status") }
+        check(try store.publicationEvents(of: id).contains { $0.action == "failed" }, "failure recorded")
+    }
+}
+
+test("example dossier loads, is consistent and removes cleanly") {
+    let store = try RecordStore.inMemory()
+    let dossier = try ResearchFixtures.load(into: store)
+    let s = try store.dossierSummary(dossier.id)
+    check(s.records(.framework).count + s.records(.theory).count >= 13, "13 frameworks")
+    check(try store.records(kind: .source).allSatisfy { !$0.verified }, "fixture sources are unverified placeholders")
+    check(try PublicationService(store: store).issues(for: store.record(ResearchFixtures.manuscriptID)!).contains { $0.severity == .blocking },
+          "fixture manuscript cannot be approved until sources are checked")
+    check(try store.duplicateCandidates().isEmpty, "no duplicates in fixtures")
+    _ = try ResearchFixtures.load(into: store)
+    check(try store.records(kind: .dossier).count == 1, "loading twice does not duplicate")
+    let removed = try ResearchFixtures.remove(from: store)
+    let left = try store.records()
+    check(removed > 20 && left.isEmpty, "removed \(removed)")
+}
+
+test("imports: Notion export, BibTeX and dry-run") {
+    let dir = try scratchDir("notion")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let root = dir.appendingPathComponent("The Firm 0123456789abcdef0123456789abcdef.md")
+    try """
+    # The Firm
+
+    Type: Dossier
+    Tags: thesis, ou
+
+    Working on [Transaction costs](The%20Firm/Transaction%20costs%20fedcba9876543210fedcba9876543210.md).
+    """.write(to: root, atomically: true, encoding: .utf8)
+    try FileManager.default.createDirectory(at: dir.appendingPathComponent("The Firm"), withIntermediateDirectories: true)
+    try """
+    # Transaction costs
+
+    Type: Theory
+    Authors: Williamson
+
+    Asset specificity matters.
+    """.write(to: dir.appendingPathComponent("The Firm/Transaction costs fedcba9876543210fedcba9876543210.md"), atomically: true, encoding: .utf8)
+    check(MarkdownBridge.looksLikeNotion(dir), "detected as Notion")
+    let store = try RecordStore.inMemory()
+    let preview = try NotionImporter(store: store).importExport(dir, options: .init(dryRun: true))
+    let afterPreview = try store.records()
+    check(preview.created == 2 && afterPreview.isEmpty, "dry run writes nothing")
+    let report = try NotionImporter(store: store).importExport(dir)
+    check(report.created == 2, "created \(report)")
+    let theory = try store.records(kind: .theory).first
+    check(theory?.title == "Transaction costs" && theory?.body.contains("Asset specificity") == true, "theory imported")
+    let dossier = try store.records(kind: .dossier).first
+    check(dossier.map { Set($0.tags) == ["thesis", "ou"] } == true, "tags from properties")
+    check(try store.connections(of: theory!.id).contains { $0.other.id == dossier?.id }, "pages connected")
+    let again = try NotionImporter(store: store).importExport(dir)
+    check(again.created == 0 && again.updated == 2, "re-import updates")
+
+    let bib = dir.appendingPathComponent("library.bib")
+    try """
+    @article{coase1937nature,
+      author = {Coase, Ronald H.},
+      title = {The Nature of the {Firm}},
+      journal = {Economica},
+      year = {1937},
+      volume = {4}, number = {16}, pages = {386--405},
+      doi = {10.1111/j.1468-0335.1937.tb00002.x}
+    }
+    @book{williamson1985economic, author = {Williamson, Oliver E.}, title = {The Economic Institutions of Capitalism}, publisher = {Free Press}, year = 1985}
+    """.write(to: bib, atomically: true, encoding: .utf8)
+    let b = try BibTeX.importFile(bib, into: store)
+    check(b.created == 2, "bib created")
+    let coase = try store.source(citekey: "coase1937nature")
+    check(coase?.title == "The Nature of the Firm" && coase?.fields["doi"] == "10.1111/j.1468-0335.1937.tb00002.x" && coase?.verified == false, "fields; unverified until checked")
+    check(try BibTeX.importFile(bib, into: store).created == 0, "no duplicates on re-import")
+}
+
+test("duplicate detection and URL capture") {
+    let store = try RecordStore.inMemory()
+    _ = try store.save(Record(kind: .source, title: "The Nature of the Firm", fields: ["doi": "10.1/x"]))
+    _ = try store.save(Record(kind: .source, title: "Nature of the firm (Coase)", fields: ["doi": "10.1/X"]))
+    _ = try store.save(Record(kind: .theory, title: "Resource based view of the firm"))
+    _ = try store.save(Record(kind: .theory, title: "Resource-based view of the firm"))
+    let d = try store.duplicateCandidates()
+    check(d.count == 2, "found \(d.map(\.reason))")
+    let link = QuickCapture.parse("https://example.org/paper #ai")!
+    check(link.kind == .weblink && link.fields["url"] == "https://example.org/paper" && link.tags == ["ai"], "URL capture")
+    check(QuickCapture.parse("hyp: AI lowers coordination costs")!.kind == .researchHypothesis, "hyp alias")
+    check(QuickCapture.parse("theory: Resource dependence")!.kind == .theory, "theory alias")
+}
+
+if let hook = ProcessInfo.processInfo.environment["CORTEX_TEST_N8N_URL"],
+   let token = ProcessInfo.processInfo.environment["CORTEX_TEST_N8N_TOKEN"] {
+    // Optional integration test against a running `scripts/mock-n8n.py --fail-first 1`.
+    test("live publishing over HTTP to the mock n8n webhook") {
+        let (store, id, dir) = try preparedFixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var src = try store.source(citekey: "coase1937nature")!
+        src.verified = true
+        _ = try store.save(src)
+        let service = PublicationService(store: store)
+        try service.submitForReview(id)
+        _ = try service.approve(id)
+        let prepared = try service.prepare(id)
+        var config = PublisherConfig()
+        config.mode = .live
+        config.endpoint = hook
+        try runAsync {
+            let wrong = Publisher(store: store, config: config, secret: { "wrong-token" })
+            do {
+                _ = try await wrong.publish(id, confirmedSHA256: prepared.sha256)
+                check(false, "wrong token must be rejected")
+            } catch PublicationError.rejected(let status, _) { check(status == 401, "401 for a wrong token") }
+            let pub = Publisher(store: store, config: config, secret: { token })
+            pub.sleep = { _ in }
+            let r = try await pub.publish(id, confirmedSHA256: prepared.sha256)
+            check(r.attempts == 2, "retried after the simulated outage (attempts \(r.attempts))")
+            if case .published(let url) = r.outcome { check(url?.hasSuffix("/journal/make-buy-or-prompt") == true, "public url \(String(describing: url))") }
+            else { check(false, "published") }
+            check(try store.record(id)?.status == Workflow.published, "status published")
+            let again = try await pub.publish(id, confirmedSHA256: prepared.sha256)
+            check(again.outcome == .alreadyPublished, "not sent twice")
+        }
+    }
 }
 
 print("\n\(passed) checks passed, \(failures) failed")

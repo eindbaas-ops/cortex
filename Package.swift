@@ -1,14 +1,16 @@
 // swift-tools-version:5.10
 import PackageDescription
 
-// CORTEX — Personal Strategic Operating System.
+// CORTEX — Research, Thesis & Publication Studio.
 //
 // Module boundaries (each depends only on the ones listed before it):
-//   CortexDomain   – pure value types: record kinds, records, links, quick-capture parsing.
-//   CortexStore    – SQLite persistence, FTS5 search, tags, relationships, dashboard queries.
-//   CortexMarkdown – Obsidian-compatible Markdown import/export (YAML frontmatter + wikilinks).
+//   CortexDomain   – pure value types: record kinds, evidence model, relations, revisions, proposals.
+//   CortexStore    – SQLite persistence, migrations, FTS5 search, history, attachments, agent proposals.
+//   CortexMarkdown – Obsidian / Notion / BibTeX import and Markdown export.
+//   CortexWriting  – manuscripts: citations, bibliography, Markdown → HTML, outline, revision diff.
+//   CortexPublish  – approval gate, versioned publication payload, n8n webhook client, Keychain.
 //   CortexApp      – native SwiftUI macOS interface.
-//   cortex         – command-line interface: the integration seam for scripts and AI agents.
+//   cortex         – command-line interface: the integration surface for scripts and AI agents.
 //   CortexSelfTest – executable test suite (runs without Xcode).
 let package = Package(
     name: "Cortex",
@@ -25,8 +27,13 @@ let package = Package(
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .target(name: "CortexMarkdown", dependencies: ["CortexDomain", "CortexStore"]),
-        .executableTarget(name: "CortexApp", dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown"]),
-        .executableTarget(name: "cortex", dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown"]),
-        .executableTarget(name: "CortexSelfTest", dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown"]),
+        .target(name: "CortexWriting", dependencies: ["CortexDomain", "CortexStore"]),
+        .target(name: "CortexPublish", dependencies: ["CortexDomain", "CortexStore", "CortexWriting"]),
+        .executableTarget(name: "CortexApp",
+                          dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown", "CortexWriting", "CortexPublish"]),
+        .executableTarget(name: "cortex",
+                          dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown", "CortexWriting", "CortexPublish"]),
+        .executableTarget(name: "CortexSelfTest",
+                          dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown", "CortexWriting", "CortexPublish"]),
     ]
 )

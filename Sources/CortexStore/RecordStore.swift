@@ -1,17 +1,47 @@
 import CortexDomain
 import Foundation
 
-/// All persistence for CORTEX. This is the one API the app, the CLI and future
-/// agents/integrations use, so domain rules live here rather than in the UI.
+public enum StoreError: Error, CustomStringConvertible, Equatable {
+    /// Someone else (the CLI, an agent, another window) saved the record after it was loaded.
+    case conflict(current: Record)
+    /// A manuscript status that only the approval or publishing workflow may set.
+    case workflow(String)
+    case notFound(String)
+    case invalid(String)
+
+    public var description: String {
+        switch self {
+        case .conflict(let r): "“\(r.displayTitle)” was changed elsewhere (now version \(r.version)). Reload it before saving."
+        case .workflow(let m), .notFound(let m), .invalid(let m): m
+        }
+    }
+}
+
+/// All persistence for CORTEX. This is the one API the app, the CLI and agents use,
+/// so domain rules (versioning, revision history, the publication workflow) live here.
 public final class RecordStore {
     public let db: SQLiteDatabase
     /// Called after every write. The UI uses it to refresh.
     public var onChange: (() -> Void)?
+    /// Recorded as the author of revisions: `user`, `cli`, `agent:<name>`.
+    public var actor = "user"
+    /// Minimum seconds between automatic history snapshots of one record while it is being edited.
+    public var revisionInterval: TimeInterval = 300
+    public let attachmentsDirectory: URL
+    /// Set when opening this database required a migration; the copy made beforehand.
+    public internal(set) var migrationBackup: URL?
 
-    public static let schemaVersion = 1
+    public static let schemaVersion = 2
 
     public init(path: String) throws {
         db = try SQLiteDatabase(path: path)
+        if path == ":memory:" {
+            attachmentsDirectory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("cortex-attachments-\(UUID().uuidString)", isDirectory: true)
+        } else {
+            attachmentsDirectory = URL(fileURLWithPath: path).deletingLastPathComponent()
+                .appendingPathComponent("Attachments", isDirectory: true)
+        }
         try migrate()
     }
 
@@ -26,83 +56,80 @@ public final class RecordStore {
         return dir.appendingPathComponent("cortex.sqlite").path
     }
 
-    // MARK: Schema
-
-    private func migrate() throws {
-        let version = try db.query("PRAGMA user_version").first?["user_version"]?.int ?? 0
-        if version < 1 {
-            try db.executeScript("""
-            CREATE TABLE IF NOT EXISTS records (
-                id TEXT PRIMARY KEY,
-                kind TEXT NOT NULL,
-                title TEXT NOT NULL,
-                body TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT '',
-                priority INTEGER NOT NULL DEFAULT 0,
-                due_date REAL,
-                fields TEXT NOT NULL DEFAULT '{}',
-                pinned INTEGER NOT NULL DEFAULT 0,
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS records_kind ON records(kind, updated_at DESC);
-            CREATE INDEX IF NOT EXISTS records_due ON records(due_date) WHERE due_date IS NOT NULL;
-            CREATE TABLE IF NOT EXISTS tags (
-                id INTEGER PRIMARY KEY,
-                name TEXT NOT NULL UNIQUE COLLATE NOCASE
-            );
-            CREATE TABLE IF NOT EXISTS record_tags (
-                record_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
-                tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
-                PRIMARY KEY (record_id, tag_id)
-            );
-            CREATE TABLE IF NOT EXISTS links (
-                id TEXT PRIMARY KEY,
-                from_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
-                to_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
-                relation TEXT NOT NULL,
-                created_at REAL NOT NULL,
-                UNIQUE (from_id, to_id, relation)
-            );
-            CREATE INDEX IF NOT EXISTS links_to ON links(to_id);
-            CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
-                record_id UNINDEXED, title, body, extra,
-                tokenize = 'unicode61 remove_diacritics 2'
-            );
-            PRAGMA user_version = 1;
-            """)
-        }
-    }
+    public var supportDirectory: URL { attachmentsDirectory.deletingLastPathComponent() }
 
     // MARK: Records
 
+    /// Inserts or updates a record and returns it with its new version.
+    ///
+    /// - A record loaded from the store carries its `version`; if the stored copy has moved on
+    ///   since, the save is refused with `StoreError.conflict` instead of overwriting the other change.
+    /// - Before content changes, the previous state is kept as a revision (at most every
+    ///   `revisionInterval` seconds while typing; always when `reason` is given).
+    /// - Manuscripts: `Approved` / `Published` can only be set with `workflow: true`, and editing an
+    ///   approved or published manuscript sends it back to Review / Revised.
     @discardableResult
-    public func save(_ record: Record, touch: Bool = true) throws -> Record {
+    public func save(_ record: Record, touch: Bool = true, reason: String? = nil, workflow: Bool = false) throws -> Record {
+        try save(record, touch: touch, reason: reason, workflow: workflow, snapshot: true)
+    }
+
+    @discardableResult
+    func save(_ record: Record, touch: Bool, reason: String?, workflow: Bool, snapshot: Bool) throws -> Record {
         var r = record
         r.tags = Record.normalise(tags: r.tags)
         if touch { r.updatedAt = Date() }
-        let fieldsJSON = String(data: try JSONEncoder().encode(r.fields.filter { !$0.value.isEmpty }), encoding: .utf8) ?? "{}"
-        try db.transaction {
+        let saved: Record = try db.transaction {
+            let existing = try self.record(r.id)
+            if let existing {
+                if r.version > 0, existing.version != r.version { throw StoreError.conflict(current: existing) }
+                if r.kind == .manuscript || existing.kind == .manuscript { try applyWorkflow(&r, existing: existing, workflow: workflow) }
+                if snapshot, existing.contentDiffers(from: r) {
+                    let last = try lastRevisionDate(r.id)
+                    if reason != nil || last.map({ Date().timeIntervalSince($0) >= revisionInterval }) ?? true {
+                        try insertRevision(Revision(of: existing, reason: reason ?? "autosave", author: actor))
+                    }
+                }
+            } else if r.kind == .manuscript, !workflow, !Workflow.manual.contains(r.status) {
+                throw StoreError.workflow("A new manuscript cannot start as \(r.status).")
+            }
+            r.version = (existing?.version ?? 0) + 1
+            let fieldsJSON = try Self.json(r.fields.filter { !$0.value.isEmpty })
             try db.execute("""
-            INSERT INTO records (id, kind, title, body, status, priority, due_date, fields, pinned, created_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO records (id, kind, title, body, status, priority, due_date, fields, pinned, created_at, updated_at,
+                                 version, epistemic, origin, verified)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, title=excluded.title, body=excluded.body,
                 status=excluded.status, priority=excluded.priority, due_date=excluded.due_date,
-                fields=excluded.fields, pinned=excluded.pinned, updated_at=excluded.updated_at
+                fields=excluded.fields, pinned=excluded.pinned, updated_at=excluded.updated_at,
+                version=excluded.version, epistemic=excluded.epistemic, origin=excluded.origin, verified=excluded.verified
             """, [
                 .text(r.id), .text(r.kind.rawValue), .text(r.title), .text(r.body), .text(r.status),
                 .int(Int64(r.priority)), r.dueDate.map { .double($0.timeIntervalSince1970) } ?? .null,
                 .text(fieldsJSON), .int(r.pinned ? 1 : 0),
                 .double(r.createdAt.timeIntervalSince1970), .double(r.updatedAt.timeIntervalSince1970),
+                .int(Int64(r.version)), r.epistemic.map { .text($0.rawValue) } ?? .null,
+                .text(r.origin), .int(r.verified ? 1 : 0),
             ])
             try setTags(r.tags, for: r.id)
-            try db.execute("DELETE FROM records_fts WHERE record_id = ?", [.text(r.id)])
-            let extra = ([r.kind.title, r.status] + r.fields.values + r.tags).joined(separator: " ")
-            try db.execute("INSERT INTO records_fts (record_id, title, body, extra) VALUES (?,?,?,?)",
-                           [.text(r.id), .text(r.title), .text(r.body), .text(extra)])
+            try reindex(r)
+            return r
         }
         onChange?()
-        return r
+        return saved
+    }
+
+    private func applyWorkflow(_ r: inout Record, existing: Record, workflow: Bool) throws {
+        guard !workflow else { return }
+        let locked: Set<String> = [Workflow.approved, Workflow.published]
+        if r.status != existing.status, locked.contains(r.status) {
+            throw StoreError.workflow("“\(r.status)” can only be set by the \(r.status == Workflow.approved ? "approval" : "publishing") workflow.")
+        }
+        var unchangedStatus = r
+        unchangedStatus.status = existing.status
+        if locked.contains(existing.status), r.status == existing.status, existing.contentDiffers(from: unchangedStatus) {
+            // Editing approved text invalidates the approval.
+            r.status = existing.status == Workflow.published ? Workflow.revised : Workflow.review
+        }
     }
 
     private func setTags(_ tags: [String], for id: RecordID) throws {
@@ -116,8 +143,27 @@ public final class RecordStore {
         try db.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM record_tags)")
     }
 
+    /// Rebuilds the search entry for a record, including text extracted from its attachments.
+    func reindex(_ r: Record) throws {
+        try db.execute("DELETE FROM records_fts WHERE record_id = ?", [.text(r.id)])
+        let attachmentText = try db.query("SELECT extracted_text AS t FROM attachments WHERE record_id = ?", [.text(r.id)])
+            .compactMap { $0["t"]?.string }
+        let extra = ([r.kind.title, r.status, r.epistemic?.title ?? ""] + r.fields.values + r.tags + attachmentText)
+            .joined(separator: " ")
+        try db.execute("INSERT INTO records_fts (record_id, title, body, extra) VALUES (?,?,?,?)",
+                       [.text(r.id), .text(r.title), .text(r.body), .text(extra)])
+    }
+
+    /// Deletes a record. Its last state and links are kept in history, so it can be restored.
     public func delete(_ id: RecordID) throws {
         try db.transaction {
+            guard let existing = try record(id) else { return }
+            let links = try db.query("SELECT * FROM links WHERE from_id = ? OR to_id = ?", [.text(id), .text(id)])
+                .compactMap(Self.decodeLink)
+            try insertRevision(Revision(of: existing, reason: "deleted", author: actor), links: links)
+            for a in try attachments(of: id) {
+                try? FileManager.default.removeItem(at: fileURL(for: a).deletingLastPathComponent())
+            }
             try db.execute("DELETE FROM records WHERE id = ?", [.text(id)])
             try db.execute("DELETE FROM records_fts WHERE record_id = ?", [.text(id)])
             try db.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM record_tags)")
@@ -129,17 +175,32 @@ public final class RecordStore {
         try fetch("SELECT * FROM records WHERE id = ?", [.text(id)]).first
     }
 
+    /// A full id, or an unambiguous prefix of one (as printed by the CLI).
+    public func resolve(_ idOrPrefix: String) throws -> Record {
+        if let r = try record(idOrPrefix) { return r }
+        let matches = try fetch("SELECT * FROM records WHERE id LIKE ? LIMIT 3", [.text(idOrPrefix.lowercased() + "%")])
+        guard matches.count == 1 else {
+            throw StoreError.notFound(matches.isEmpty ? "No record \(idOrPrefix)" : "Ambiguous id \(idOrPrefix)")
+        }
+        return matches[0]
+    }
+
     public struct Filter: Sendable {
         public var kinds: [RecordKind]?
         public var tag: String?
         public var includeDone: Bool
         public var limit: Int?
+        public var sourceTypes: [SourceType]?
+        public var unverifiedOnly: Bool
 
-        public init(kinds: [RecordKind]? = nil, tag: String? = nil, includeDone: Bool = true, limit: Int? = nil) {
+        public init(kinds: [RecordKind]? = nil, tag: String? = nil, includeDone: Bool = true, limit: Int? = nil,
+                    sourceTypes: [SourceType]? = nil, unverifiedOnly: Bool = false) {
             self.kinds = kinds
             self.tag = tag
             self.includeDone = includeDone
             self.limit = limit
+            self.sourceTypes = sourceTypes
+            self.unverifiedOnly = unverifiedOnly
         }
     }
 
@@ -158,9 +219,11 @@ public final class RecordStore {
             clauses.append("r.kind IN (\(kinds.map { _ in "?" }.joined(separator: ",")))")
             params += kinds.map { .text($0.rawValue) }
         }
+        if filter.unverifiedOnly { clauses.append("r.verified = 0") }
         if !clauses.isEmpty { sql += " WHERE " + clauses.joined(separator: " AND ") }
         sql += " ORDER BY r.pinned DESC, r.updated_at DESC"
         var result = try fetch(sql, params)
+        if let types = filter.sourceTypes { result.removeAll { $0.sourceType.map { !types.contains($0) } ?? true } }
         if !filter.includeDone { result.removeAll(where: \.isDone) }
         if let limit = filter.limit { result = Array(result.prefix(limit)) }
         return result
@@ -172,10 +235,20 @@ public final class RecordStore {
         try db.query("SELECT COUNT(*) AS n FROM records WHERE kind = ?", [.text(kind.rawValue)]).first?["n"]?.int ?? 0
     }
 
+    public func count(where clause: String, _ params: [SQLValue] = []) throws -> Int {
+        try db.query("SELECT COUNT(*) AS n FROM records WHERE \(clause)", params).first?["n"]?.int ?? 0
+    }
+
+    /// Sources by citation key (case-insensitive).
+    public func source(citekey: String) throws -> Record? {
+        try fetch("SELECT * FROM records WHERE kind = 'source' AND lower(json_extract(fields, '$.citekey')) = lower(?)",
+                  [.text(citekey)]).first
+    }
+
     // MARK: Search
 
     /// Full-text search with prefix matching. Supports `#tag` and `kind:<kind>` filters,
-    /// e.g. `grid #energy kind:tender`.
+    /// e.g. `coase #firm kind:theory`.
     public func search(_ query: String, kinds: [RecordKind]? = nil, limit: Int = 200) throws -> [Record] {
         var terms: [String] = []
         var tag: String?
@@ -221,16 +294,32 @@ public final class RecordStore {
 
     // MARK: Relationships
 
+    /// Relates two records. Returns nil if they are the same record or already related this way.
     @discardableResult
-    public func link(_ fromID: RecordID, to toID: RecordID, as relation: Relation = .related) throws -> Link? {
+    public func link(_ fromID: RecordID, to toID: RecordID, as relation: Relation = .related,
+                     strength: EvidenceStrength? = nil, locator: String = "", note: String = "",
+                     origin: String? = nil) throws -> Link? {
         guard fromID != toID else { return nil }
-        let link = Link(fromID: fromID, toID: toID, relation: relation)
+        let link = Link(fromID: fromID, toID: toID, relation: relation, strength: strength,
+                        locator: locator, note: note, origin: origin ?? actor)
         try db.execute("""
-        INSERT OR IGNORE INTO links (id, from_id, to_id, relation, created_at) VALUES (?,?,?,?,?)
-        """, [.text(link.id), .text(fromID), .text(toID), .text(relation.rawValue), .double(link.createdAt.timeIntervalSince1970)])
+        INSERT OR IGNORE INTO links (id, from_id, to_id, relation, created_at, strength, locator, note, origin)
+        VALUES (?,?,?,?,?,?,?,?,?)
+        """, [.text(link.id), .text(fromID), .text(toID), .text(relation.rawValue),
+              .double(link.createdAt.timeIntervalSince1970), strength.map { .text($0.rawValue) } ?? .null,
+              .text(locator), .text(note), .text(link.origin)])
         guard db.changes > 0 else { return nil }
         onChange?()
         return link
+    }
+
+    /// Updates evidence attributes (strength, locator, note) or the relation of a link.
+    public func update(_ link: Link) throws {
+        try db.execute("UPDATE links SET relation = ?, strength = ?, locator = ?, note = ? WHERE id = ?", [
+            .text(link.relation.rawValue), link.strength.map { .text($0.rawValue) } ?? .null,
+            .text(link.locator), .text(link.note), .text(link.id),
+        ])
+        onChange?()
     }
 
     public func unlink(_ linkID: String) throws {
@@ -242,21 +331,32 @@ public final class RecordStore {
         try db.query("SELECT * FROM links").compactMap(Self.decodeLink)
     }
 
+    public func link(id: String) throws -> Link? {
+        try db.query("SELECT * FROM links WHERE id = ?", [.text(id)]).compactMap(Self.decodeLink).first
+    }
+
     /// Every record linked to `id`, in either direction.
     public func connections(of id: RecordID) throws -> [Connection] {
         let rows = try db.query("SELECT * FROM links WHERE from_id = ? OR to_id = ? ORDER BY created_at", [.text(id), .text(id)])
         let links = rows.compactMap(Self.decodeLink)
-        let otherIDs = links.map { $0.fromID == id ? $0.toID : $0.fromID }
+        let otherIDs = Array(Set(links.map { $0.fromID == id ? $0.toID : $0.fromID }))
         guard !otherIDs.isEmpty else { return [] }
-        let others = Dictionary(uniqueKeysWithValues: try fetch(
-            "SELECT * FROM records WHERE id IN (\(otherIDs.map { _ in "?" }.joined(separator: ",")))",
-            otherIDs.map { .text($0) }
-        ).map { ($0.id, $0) })
+        let others = Dictionary(uniqueKeysWithValues: try records(ids: otherIDs).map { ($0.id, $0) })
         return links.compactMap { link in
             let outgoing = link.fromID == id
             guard let other = others[outgoing ? link.toID : link.fromID] else { return nil }
             return Connection(link: link, other: other, outgoing: outgoing)
         }
+    }
+
+    public func records(ids: [RecordID]) throws -> [Record] {
+        guard !ids.isEmpty else { return [] }
+        var result: [Record] = []
+        for chunk in stride(from: 0, to: ids.count, by: 500).map({ Array(ids[$0..<min($0 + 500, ids.count)]) }) {
+            result += try fetch("SELECT * FROM records WHERE id IN (\(chunk.map { _ in "?" }.joined(separator: ",")))",
+                                chunk.map { .text($0) })
+        }
+        return result
     }
 
     /// Records that are not yet connected to anything: candidates for triage.
@@ -267,59 +367,24 @@ public final class RecordStore {
         """, [.int(Int64(limit))])
     }
 
-    // MARK: Dashboard
+    // MARK: Settings
 
-    public struct Dashboard: Sendable {
-        public var objectives: [Record] = []
-        public var projects: [Record] = []
-        public var nextActions: [Record] = []
-        public var deadlines: [Record] = []
-        public var inbox: [Record] = []
-        public var pipeline: [Record] = []
-        public var experiments: [Record] = []
-        public var learning: [Record] = []
-        public var recent: [Record] = []
-        public var totalRecords = 0
-        public init() {}
+    public func setting(_ key: String) throws -> String? {
+        try db.query("SELECT value FROM settings WHERE key = ?", [.text(key)]).first?["value"]?.string
     }
 
-    public func dashboard(now: Date = Date(), horizonDays: Int = 45) throws -> Dashboard {
-        var d = Dashboard()
-        d.objectives = try records(Filter(kinds: [.objective], includeDone: false))
-        d.projects = try records(Filter(kinds: [.project], includeDone: false)).filter { $0.status != "On hold" }
-        d.nextActions = try records(Filter(kinds: [.action], includeDone: false))
-            .filter { $0.status == "Next" }
-            .sorted(by: Self.urgency)
-        let horizon = now.addingTimeInterval(Double(horizonDays) * 86_400)
-        d.deadlines = try fetch("""
-        SELECT * FROM records WHERE due_date IS NOT NULL AND due_date <= ? ORDER BY due_date
-        """, [.double(horizon.timeIntervalSince1970)]).filter { !$0.isDone }
-        d.inbox = try records(Filter(kinds: [.note], includeDone: false, limit: 12))
-        d.pipeline = try records(Filter(kinds: [.opportunity, .tender, .consultation], includeDone: false))
-            .sorted(by: Self.urgency)
-        d.experiments = try records(Filter(kinds: [.experiment, .hypothesis], includeDone: false))
-            .filter { $0.status == "Running" || $0.status == "Testing" }
-        d.learning = try records(Filter(kinds: [.course, .certification], includeDone: false))
-            .filter { $0.status != "Planned" }
-        d.recent = try records(Filter(limit: 10))
-        d.totalRecords = try db.query("SELECT COUNT(*) AS n FROM records").first?["n"]?.int ?? 0
-        return d
-    }
-
-    /// Higher priority first, then earliest due date, then most recently touched.
-    public static func urgency(_ a: Record, _ b: Record) -> Bool {
-        if a.priority != b.priority { return a.priority > b.priority }
-        switch (a.dueDate, b.dueDate) {
-        case let (x?, y?) where x != y: return x < y
-        case (_?, nil): return true
-        case (nil, _?): return false
-        default: return a.updatedAt > b.updatedAt
+    public func setSetting(_ key: String, _ value: String?) throws {
+        if let value {
+            try db.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                           [.text(key), .text(value)])
+        } else {
+            try db.execute("DELETE FROM settings WHERE key = ?", [.text(key)])
         }
     }
 
     // MARK: Decoding
 
-    private func fetch(_ sql: String, _ params: [SQLValue] = []) throws -> [Record] {
+    func fetch(_ sql: String, _ params: [SQLValue] = []) throws -> [Record] {
         var records = try db.query(sql, params).compactMap(Self.decodeRecord)
         guard !records.isEmpty else { return records }
         let ids = records.map(\.id)
@@ -337,11 +402,14 @@ public final class RecordStore {
         return records
     }
 
-    private static func decodeRecord(_ row: SQLRow) -> Record? {
+    static func decodeFields(_ value: SQLValue?) -> [String: String] {
+        (value?.string?.data(using: .utf8)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+    }
+
+    static func decodeRecord(_ row: SQLRow) -> Record? {
         guard let id = row["id"]?.string, let kindRaw = row["kind"]?.string,
               let kind = RecordKind(rawValue: kindRaw) else { return nil }
-        let fields = (row["fields"]?.string?.data(using: .utf8))
-            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        let epistemic: Epistemic? = row["epistemic"]?.string.flatMap(Epistemic.init(rawValue:))
         return Record(
             id: id, kind: kind,
             title: row["title"]?.string ?? "",
@@ -349,17 +417,39 @@ public final class RecordStore {
             status: row["status"]?.string,
             priority: row["priority"]?.int ?? 0,
             dueDate: row["due_date"]?.double.map { Date(timeIntervalSince1970: $0) },
-            fields: fields,
+            fields: decodeFields(row["fields"]),
             pinned: (row["pinned"]?.int ?? 0) != 0,
             createdAt: Date(timeIntervalSince1970: row["created_at"]?.double ?? 0),
-            updatedAt: Date(timeIntervalSince1970: row["updated_at"]?.double ?? 0)
+            updatedAt: Date(timeIntervalSince1970: row["updated_at"]?.double ?? 0),
+            version: row["version"]?.int ?? 1,
+            epistemic: .some(epistemic),
+            origin: row["origin"]?.string ?? "user",
+            verified: (row["verified"]?.int ?? 1) != 0
         )
     }
 
-    private static func decodeLink(_ row: SQLRow) -> Link? {
+    static func decodeLink(_ row: SQLRow) -> Link? {
         guard let id = row["id"]?.string, let from = row["from_id"]?.string, let to = row["to_id"]?.string else { return nil }
         return Link(id: id, fromID: from, toID: to,
                     relation: Relation(rawValue: row["relation"]?.string ?? "") ?? .related,
-                    createdAt: Date(timeIntervalSince1970: row["created_at"]?.double ?? 0))
+                    createdAt: Date(timeIntervalSince1970: row["created_at"]?.double ?? 0),
+                    strength: row["strength"]?.string.flatMap(EvidenceStrength.init(rawValue:)),
+                    locator: row["locator"]?.string ?? "",
+                    note: row["note"]?.string ?? "",
+                    origin: row["origin"]?.string ?? "user")
+    }
+
+    static func json<T: Encodable>(_ value: T) throws -> String {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        enc.dateEncodingStrategy = .secondsSince1970
+        return String(data: try enc.encode(value), encoding: .utf8) ?? "{}"
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, _ value: SQLValue?) -> T? {
+        guard let data = value?.string?.data(using: .utf8) else { return nil }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .secondsSince1970
+        return try? dec.decode(type, from: data)
     }
 }

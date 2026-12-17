@@ -18,7 +18,7 @@ public struct MarkdownBridge {
     static let connectionsEnd = "<!-- /cortex:connections -->"
     static let reservedKeys: Set<String> = [
         "cortex_id", "kind", "title", "status", "priority", "due", "pinned", "tags",
-        "created", "updated", "cortex_links", "related",
+        "created", "updated", "cortex_links", "related", "epistemic", "origin", "verified",
     ]
 
     // MARK: Export
@@ -79,6 +79,9 @@ public struct MarkdownBridge {
         if r.priority > 0 { fm["priority"] = .scalar(String(r.priority)) }
         if let due = r.dueDate { fm["due"] = .scalar(Self.day.string(from: due)) }
         if r.pinned { fm["pinned"] = .scalar("true") }
+        if let e = r.epistemic { fm["epistemic"] = .scalar(e.rawValue) }
+        if r.origin != "user" { fm["origin"] = .scalar(r.origin) }
+        if !r.verified { fm["verified"] = .scalar("false") }
         fm["tags"] = .list(r.tags)
         for spec in r.kind.fields { if let v = r.fields[spec.key], !v.isEmpty { fm[spec.key] = .scalar(v) } }
         for (k, v) in r.fields.sorted(by: { $0.key < $1.key }) where fm[k] == nil && !v.isEmpty && !Self.reservedKeys.contains(k) {
@@ -108,10 +111,35 @@ public struct MarkdownBridge {
         public var updated = 0
         public var links = 0
         public var skipped: [String] = []
+        public var titles: [String] = []
+        public init() {}
+    }
+
+    /// How imported notes are classified and attached.
+    public struct ImportOptions: Sendable {
+        /// Kind for notes that say nothing about their kind (no `kind` property, no matching folder name).
+        public var defaultKind: RecordKind = .note
+        /// Connect every imported record to this record (e.g. a dossier or a course).
+        public var linkTo: RecordID?
+        public var relation: Relation = .partOf
+        public var tags: [String] = []
+        /// Report what would happen without writing anything.
+        public var dryRun = false
+        /// BibTeX: the person confirms the entries were checked against the originals.
+        public var sourcesVerified = false
+        public init(defaultKind: RecordKind = .note, linkTo: RecordID? = nil, relation: Relation = .partOf,
+                    tags: [String] = [], dryRun: Bool = false, sourcesVerified: Bool = false) {
+            self.sourcesVerified = sourcesVerified
+            self.defaultKind = defaultKind
+            self.linkTo = linkTo
+            self.relation = relation
+            self.tags = tags
+            self.dryRun = dryRun
+        }
     }
 
     @discardableResult
-    public func importFolder(_ folder: URL) throws -> ImportReport {
+    public func importFolder(_ folder: URL, options: ImportOptions = ImportOptions()) throws -> ImportReport {
         let files = Self.markdownFiles(in: folder)
         var report = ImportReport()
         var parsed: [(record: Record, cortexLinks: [String], wikilinks: [String])] = []
@@ -124,15 +152,24 @@ public struct MarkdownBridge {
                     continue
                 }
                 let relative = url.path.replacingOccurrences(of: folder.path, with: "")
-                let item = parse(text, fileName: url.deletingPathExtension().lastPathComponent,
+                var item = parse(text, fileName: url.deletingPathExtension().lastPathComponent,
                                  folderName: url.deletingLastPathComponent().lastPathComponent,
-                                 fallbackID: "md:" + relative.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased())
+                                 fallbackID: "md:" + relative.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased(),
+                                 defaultKind: options.defaultKind)
+                item.record.tags = Record.normalise(tags: item.record.tags + options.tags)
                 if try store.record(item.record.id) != nil { report.updated += 1 } else { report.created += 1 }
-                try store.save(item.record, touch: false)
+                report.titles.append(item.record.title)
+                guard !options.dryRun else { continue }
+                try coerceWorkflowStatus(&item.record)
+                try store.save(item.record, touch: false, reason: "import")
+                if let target = options.linkTo, try store.link(item.record.id, to: target, as: options.relation) != nil {
+                    report.links += 1
+                }
                 parsed.append(item)
                 idByFileName[url.deletingPathExtension().lastPathComponent.lowercased()] = item.record.id
             }
 
+            if options.dryRun { return }
             let titles = Dictionary(try store.records().map { ($0.title.lowercased(), $0.id) }, uniquingKeysWith: { a, _ in a })
             for item in parsed {
                 for entry in item.cortexLinks {
@@ -158,17 +195,27 @@ public struct MarkdownBridge {
         let item = parse(text, fileName: url.deletingPathExtension().lastPathComponent,
                          folderName: url.deletingLastPathComponent().lastPathComponent,
                          fallbackID: UUID().uuidString.lowercased())
-        return try store.save(item.record, touch: false)
+        var record = item.record
+        try coerceWorkflowStatus(&record)
+        return try store.save(record, touch: false, reason: "import")
     }
 
-    func parse(_ text: String, fileName: String, folderName: String, fallbackID: String)
+    /// Imported files cannot approve or publish a manuscript: a locked status is only kept if the
+    /// stored manuscript already has it (and then editing rules apply), otherwise it becomes Review.
+    func coerceWorkflowStatus(_ r: inout Record) throws {
+        guard r.kind == .manuscript, !Workflow.manual.contains(r.status) else { return }
+        let existing = try store.record(r.id)
+        if existing?.status != r.status { r.status = existing?.status ?? Workflow.review }
+    }
+
+    func parse(_ text: String, fileName: String, folderName: String, fallbackID: String, defaultKind: RecordKind = .note)
         -> (record: Record, cortexLinks: [String], wikilinks: [String]) {
         let (fm, rawBody) = Frontmatter.split(text)
         var body = Self.stripConnections(rawBody)
 
-        let kind = fm["kind"]?.string.flatMap(RecordKind.init(loose:))
+        let kind = fm["kind"]?.string.flatMap { RecordKind(rawValue: $0) ?? RecordKind(loose: $0) }
             ?? RecordKind(loose: folderName)
-            ?? .note
+            ?? defaultKind
         let title = fm["title"]?.string ?? fileName
         if let first = body.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first,
            first.trimmingCharacters(in: .whitespaces) == "# \(title)" {
@@ -187,7 +234,7 @@ public struct MarkdownBridge {
         }
 
         let status = fm["status"]?.string.flatMap { s in kind.statuses.first { $0.lowercased() == s.lowercased() } }
-        let record = Record(
+        var record = Record(
             id: fm["cortex_id"]?.string ?? fallbackID,
             kind: kind,
             title: title,
@@ -199,8 +246,12 @@ public struct MarkdownBridge {
             tags: (fm["tags"]?.list ?? []) + QuickCapture.inlineTags(in: body),
             pinned: fm["pinned"]?.string?.lowercased() == "true",
             createdAt: fm["created"]?.string.flatMap(Self.parseISO) ?? Date(),
-            updatedAt: fm["updated"]?.string.flatMap(Self.parseISO) ?? Date()
+            updatedAt: fm["updated"]?.string.flatMap(Self.parseISO) ?? Date(),
+            epistemic: fm["epistemic"]?.string.map { Epistemic(rawValue: $0) },
+            origin: fm["origin"]?.string ?? "import",
+            verified: fm["verified"]?.string?.lowercased() != "false"
         )
+        if record.kind == .manuscript, !Workflow.statuses.contains(record.status) { record.status = Workflow.draft }
         return (record, fm["cortex_links"]?.list ?? [], Self.wikilinks(in: body))
     }
 
@@ -250,7 +301,7 @@ public struct MarkdownBridge {
         return names
     }
 
-    static func sanitise(_ title: String) -> String {
+    public static func sanitise(_ title: String) -> String {
         let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|#^[]")
         return String(title.unicodeScalars.map { forbidden.contains($0) ? " " : Character($0) })
             .split(separator: " ").joined(separator: " ")
