@@ -147,6 +147,10 @@ CortexSelfTest  Executable test suite
 - **SQLite rather than SwiftData.** SwiftData's macros need full Xcode, whereas raw SQLite gives FTS5,
   explicit migrations and a file the CLI and agents can open too.
 
+The longer-term target, with private Azure services behind an authenticated API and an n8n route to a
+public research journal, is drawn in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), together with what
+exists today.
+
 ## Known limitations
 
 - Citation formatting is a single APA-like author-date style.
