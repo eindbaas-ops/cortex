@@ -57,17 +57,45 @@ struct CortexApp: App {
                 Button("Show Database in Finder") { model.revealDatabase() }
             }
             CommandMenu("Go") {
-                Button("Research Desk") { model.selection = .desk }.keyboardShortcut("1", modifiers: .command)
-                Button("Inbox") { model.selection = .inbox }.keyboardShortcut("2", modifiers: .command)
-                Button("Dossiers") { model.selection = .kind(.dossier) }.keyboardShortcut("3", modifiers: .command)
-                Button("Library") { model.selection = .library }.keyboardShortcut("4", modifiers: .command)
-                Button("Theories") { model.selection = .kind(.theory) }.keyboardShortcut("5", modifiers: .command)
-                Button("Manuscripts") { model.selection = .kind(.manuscript) }.keyboardShortcut("6", modifiers: .command)
-                Button("Publications") { model.selection = .publications }.keyboardShortcut("7", modifiers: .command)
-                Button("Courses") { model.selection = .kind(.course) }.keyboardShortcut("8", modifiers: .command)
-                Button("Agent Proposals") { model.selection = .proposals }.keyboardShortcut("9", modifiers: .command)
+                ForEach(Array((Workspace.principal + Workspace.utility).enumerated()), id: \.offset) { i, w in
+                    Button(w.title) { model.go(to: w) }
+                        .keyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: .command)
+                }
                 Divider()
                 Button("All Records") { model.selection = .all }.keyboardShortcut("0", modifiers: .command)
+            }
+            CommandGroup(before: .sidebar) {
+                Button("Overview") { model.setPresentation(.overview, for: model.workspace) }
+                    .keyboardShortcut("1", modifiers: [.command, .control])
+                Button("List") { model.setPresentation(.list, for: model.workspace) }
+                    .keyboardShortcut("2", modifiers: [.command, .control])
+                Button("Table") { model.setPresentation(.table, for: model.workspace) }
+                    .keyboardShortcut("3", modifiers: [.command, .control])
+                Divider()
+                Button("Back") { model.back(to: model.trail.count - 1) }
+                    .keyboardShortcut("[", modifiers: .command)
+                    .disabled(model.trail.isEmpty)
+                Button("Back to Overview") { model.back(to: 0) }
+                    .keyboardShortcut("[", modifiers: [.command, .shift])
+                    .disabled(model.trail.isEmpty)
+                Divider()
+                Button("Find on Atlas Canvas") {
+                    model.go(to: .atlas); model.setPresentation(.overview, for: .atlas); model.back(to: 0)
+                    model.atlas.findRequested += 1
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                Button("Zoom In") { model.atlas.zoom(by: 1.25) }
+                    .keyboardShortcut("=", modifiers: .command)
+                    .disabled(!model.atlasCanvasShown)
+                Button("Zoom Out") { model.atlas.zoom(by: 0.8) }
+                    .keyboardShortcut("-", modifiers: .command)
+                    .disabled(!model.atlasCanvasShown)
+                Button("Zoom to Fit") { model.atlas.zoomToFit() }
+                    .keyboardShortcut("9", modifiers: [.command, .option])
+                    .disabled(!model.atlasCanvasShown)
+                Button("Tidy Canvas Layout") { model.atlas.tidy() }
+                    .disabled(!model.atlasCanvasShown)
+                Divider()
             }
             CommandMenu("Writing") {
                 Button(model.focusMode ? "Leave Focus Mode" : "Focus Mode") { model.focusMode.toggle() }

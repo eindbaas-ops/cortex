@@ -1,5 +1,6 @@
 // Executable test suite. XCTest/Swift Testing ship with Xcode, not the Command Line Tools,
 // so CORTEX tests itself: `swift run CortexSelfTest`. Exit code 1 on any failure.
+import CortexCanvas
 import CortexDomain
 import CortexMarkdown
 import CortexPublish
@@ -607,6 +608,122 @@ test("duplicate detection and URL capture") {
     check(link.kind == .weblink && link.fields["url"] == "https://example.org/paper" && link.tags == ["ai"], "URL capture")
     check(QuickCapture.parse("hyp: AI lowers coordination costs")!.kind == .researchHypothesis, "hyp alias")
     check(QuickCapture.parse("theory: Resource dependence")!.kind == .theory, "theory alias")
+}
+
+// MARK: - Knowledge Atlas canvas
+
+/// A small atlas: a theory hub with sources, a hypothesis, a dossier and one isolated note.
+func atlasFixture() throws -> (RecordStore, [String: RecordID], URL) {
+    let dir = try scratchDir("atlas")
+    let store = try RecordStore(path: dir.appendingPathComponent("cortex.sqlite").path)
+    var ids: [String: RecordID] = [:]
+    func add(_ key: String, _ kind: RecordKind, _ title: String) throws {
+        ids[key] = try store.save(Record(kind: kind, title: title)).id
+    }
+    try add("tce", .theory, "Transaction cost economics")
+    try add("kbv", .theory, "Knowledge-based view")
+    try add("will", .author, "Williamson")
+    try add("s1", .source, "Source one")
+    try add("s2", .source, "Source two")
+    try add("h1", .researchHypothesis, "H1")
+    try add("dos", .dossier, "The Firm")
+    try add("lone", .note, "Unconnected note")
+    try store.link(ids["tce"]!, to: ids["will"]!, as: .authoredBy)
+    try store.link(ids["s1"]!, to: ids["h1"]!, as: .supports, strength: .moderate, locator: "p. 12")
+    try store.link(ids["s2"]!, to: ids["h1"]!, as: .contradicts)
+    try store.link(ids["tce"]!, to: ids["dos"]!, as: .appliesTo)
+    try store.link(ids["kbv"]!, to: ids["dos"]!, as: .appliesTo)
+    try store.link(ids["h1"]!, to: ids["dos"]!, as: .partOf)
+    try store.link(ids["tce"]!, to: ids["h1"]!, as: .informs)
+    return (store, ids, dir)
+}
+
+test("atlas graph reads every stored record and relationship, in both directions") {
+    let (store, ids, dir) = try atlasFixture()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let g = try AtlasGraph.load(from: store)
+    check(g.nodes.count == 8, "all records are nodes (\(g.nodes.count))")
+    check(g.edges.count == 7, "all links are edges (\(g.edges.count))")
+    check(g.neighbors(of: ids["h1"]!) == Set([ids["s1"]!, ids["s2"]!, ids["dos"]!, ids["tce"]!]), "neighbours both ways")
+    check(g.edges.first { $0.relation == .supports }?.locator == "p. 12", "locator kept on the edge")
+    check(g.edges.first { $0.relation == .supports }?.strength == .moderate, "evidence strength kept")
+    let evidenceOnly = AtlasFilter(relations: Set(RelationFamily.evidence.relations))
+    check(g.neighbors(of: ids["h1"]!, filter: evidenceOnly) == [ids["s1"]!], "relation filter follows only evidence")
+    let atlasOnly = AtlasFilter(areas: [.atlas])
+    check(g.neighbors(of: ids["tce"]!, filter: atlasOnly) == [ids["will"]!], "area filter keeps atlas records")
+    check(RelationFamily(.contradicts) == .conflict && RelationFamily(.cites) == .citation, "relation families")
+}
+
+test("progressive exploration: a readable start, expand, collapse and focus") {
+    let (store, ids, dir) = try atlasFixture()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let g = try AtlasGraph.load(from: store)
+    let start = AtlasExploration.initialSet(g, filter: .all, limit: 4)
+    check(start.count == 4, "start respects the limit (\(start.count))")
+    check(start.first == ids["tce"], "most-connected atlas entity first")
+    check(!start.contains(ids["lone"]!), "unconnected records are not in the start")
+    var layout = CanvasLayout()
+    layout.show([ids["h1"]!])
+    let hidden = AtlasExploration.hiddenNeighbors(of: ids["h1"]!, in: g, visible: layout.visibleSet, filter: .all)
+    check(hidden.count == 4, "four neighbours to expand (\(hidden.count))")
+    layout.show(hidden)
+    layout.pinned.insert(ids["s2"]!)
+    let collapsible = AtlasExploration.collapsible(ids["h1"]!, in: g, layout: layout)
+    check(collapsible == [ids["s1"]!], "collapse keeps pinned records and records with other visible links (\(collapsible.count))")
+    layout.hide(collapsible)
+    check(!layout.visibleSet.contains(ids["s1"]!) && layout.positions[ids["s1"]!] == nil, "hidden records leave the canvas")
+    let focus = AtlasExploration.focus(on: ids["dos"]!, in: g, filter: .all)
+    check(focus.first == ids["dos"] && Set(focus) == Set([ids["dos"]!, ids["tce"]!, ids["kbv"]!, ids["h1"]!]), "focus is the record and its neighbours")
+    let empty = AtlasExploration.initialSet(AtlasGraph(records: [], links: []), filter: .all)
+    check(empty.isEmpty, "empty database, empty canvas")
+}
+
+test("force layout is deterministic, keeps fixed records still and spreads the rest") {
+    let ids = (0..<12).map { "n\($0)" }
+    let edges = (1..<12).map { ("n0", "n\($0)") }
+    let a = ForceLayout.place(ids, edges: edges, existing: [:], fixed: [])
+    let b = ForceLayout.place(ids, edges: edges, existing: [:], fixed: [])
+    check(a == b, "same data, same picture")
+    check(a.values.allSatisfy { $0.x.isFinite && $0.y.isFinite }, "finite positions")
+    var minDist = Double.infinity
+    for i in ids { for j in ids where i < j { minDist = min(minDist, ((a[i]!.x - a[j]!.x) * (a[i]!.x - a[j]!.x) + (a[i]!.y - a[j]!.y) * (a[i]!.y - a[j]!.y)).squareRoot()) } }
+    check(minDist > 60, "records do not pile up (closest pair \(Int(minDist)))")
+    var existing = a
+    existing["n0"] = CanvasPoint(5000, 5000)
+    let c = ForceLayout.place(ids + ["new"], edges: edges + [("n0", "new")], existing: existing, fixed: Set(ids))
+    check(c["n0"] == CanvasPoint(5000, 5000) && c["n3"] == a["n3"], "fixed records do not move")
+    let d = ((c["new"]!.x - 5000) * (c["new"]!.x - 5000) + (c["new"]!.y - 5000) * (c["new"]!.y - 5000)).squareRoot()
+    check(d < 1500, "a new record is placed near what it connects to (\(Int(d)))")
+}
+
+test("canvas layout is stored apart from research content and survives deletions") {
+    let (store, ids, dir) = try atlasFixture()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let before = try store.records().map { "\($0.id)@\($0.version)" }.sorted()
+    let linksBefore = try store.links().count
+    let layouts = CanvasLayoutStore(supportDirectory: store.supportDirectory)
+    check(layouts.load("atlas") == nil, "no layout before the canvas is arranged")
+    var layout = CanvasLayout()
+    let g = try AtlasGraph.load(from: store)
+    layout.show(AtlasExploration.initialSet(g, filter: .all))
+    layout.positions = ForceLayout.place(layout.visible, edges: g.edges.map { ($0.from, $0.to) }, existing: [:], fixed: [])
+    layout.pinned = [ids["tce"]!]
+    layout.zoom = 0.8
+    layout.filter = AtlasFilter(areas: [.atlas, .research], unverifiedOnly: true)
+    try layouts.save(layout, as: "atlas")
+    check(FileManager.default.fileExists(atPath: dir.appendingPathComponent("Layouts/atlas.json").path), "Layouts/atlas.json beside the database")
+    check(layouts.load("atlas") == layout, "layout round-trips (positions, pins, zoom, filter)")
+    let after = try store.records().map { "\($0.id)@\($0.version)" }.sorted()
+    let linksAfter = try store.links().count
+    check(before == after && linksAfter == linksBefore, "arranging the canvas changes no record, version or link")
+    try store.delete(ids["tce"]!)
+    var loaded = layouts.load("atlas")!
+    loaded.prune(to: Set(try store.records().map(\.id)))
+    check(!loaded.visibleSet.contains(ids["tce"]!) && loaded.positions[ids["tce"]!] == nil && loaded.pinned.isEmpty,
+          "records deleted elsewhere drop off the canvas")
+    try "{ not json".write(to: layouts.url(for: "atlas"), atomically: true, encoding: .utf8)
+    check(layouts.load("atlas") == nil, "an unreadable layout file falls back to a fresh canvas")
+    check(layouts.url(for: "../evil").lastPathComponent == "___evil.json", "canvas names cannot leave the Layouts folder")
 }
 
 if let hook = ProcessInfo.processInfo.environment["CORTEX_TEST_N8N_URL"],

@@ -9,6 +9,27 @@ enum Theme {
             ? NSColor(red: 0.85, green: 0.60, blue: 0.46, alpha: 1)
             : NSColor(red: 0.53, green: 0.22, blue: 0.13, alpha: 1)
     })
+    /// One quiet hue per area, used on the canvas to tell kinds of record apart.
+    static func areaColor(_ area: Area) -> Color {
+        switch area {
+        case .research: accent
+        case .library: Color(nsColor: .systemBrown)
+        case .atlas: Color(nsColor: .systemTeal)
+        case .education: Color(nsColor: .systemGreen)
+        case .writing: Color(nsColor: .systemIndigo)
+        case .inbox: Color(nsColor: .systemGray)
+        case .strategy, .opportunities, .ventures, .knowledge: Color(nsColor: .systemOrange)
+        }
+    }
+
+    /// Surface of panels and cards, a step off the window background in both appearances.
+    static let panel = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.045)
+            : NSColor(white: 1, alpha: 0.85)
+    })
+    static let hairline = Color(nsColor: .separatorColor)
+
     static let supports = Color(nsColor: .systemGreen)
     static let contradicts = Color(nsColor: .systemRed)
 

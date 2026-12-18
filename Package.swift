@@ -9,6 +9,8 @@ import PackageDescription
 //   CortexMarkdown – Obsidian / Notion / BibTeX import and Markdown export.
 //   CortexWriting  – manuscripts: citations, bibliography, Markdown → HTML, outline, revision diff.
 //   CortexPublish  – approval gate, versioned publication payload, n8n webhook client, Keychain.
+//   CortexCanvas   – relationship graph, progressive exploration, force layout and canvas layouts
+//                    (presentation state, stored apart from research content).
 //   CortexApp      – native SwiftUI macOS interface.
 //   cortex         – command-line interface: the integration surface for scripts and AI agents.
 //   CortexSelfTest – executable test suite (runs without Xcode).
@@ -29,11 +31,14 @@ let package = Package(
         .target(name: "CortexMarkdown", dependencies: ["CortexDomain", "CortexStore"]),
         .target(name: "CortexWriting", dependencies: ["CortexDomain", "CortexStore"]),
         .target(name: "CortexPublish", dependencies: ["CortexDomain", "CortexStore", "CortexWriting"]),
+        .target(name: "CortexCanvas", dependencies: ["CortexDomain", "CortexStore"]),
         .executableTarget(name: "CortexApp",
-                          dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown", "CortexWriting", "CortexPublish"]),
+                          dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown", "CortexWriting", "CortexPublish",
+                                         "CortexCanvas"]),
         .executableTarget(name: "cortex",
                           dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown", "CortexWriting", "CortexPublish"]),
         .executableTarget(name: "CortexSelfTest",
-                          dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown", "CortexWriting", "CortexPublish"]),
+                          dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown", "CortexWriting", "CortexPublish",
+                                         "CortexCanvas"]),
     ]
 )

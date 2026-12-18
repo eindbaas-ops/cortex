@@ -1,4 +1,5 @@
 import AppKit
+import CortexCanvas
 import CortexDomain
 import CortexMarkdown
 import CortexStore
@@ -10,6 +11,8 @@ import UniformTypeIdentifiers
 enum SidebarItem: Hashable {
     case desk
     case inbox
+    /// The Knowledge Atlas relationship canvas.
+    case atlas
     case kind(RecordKind)
     case library
     case shelf(SourceType.Shelf)
@@ -26,6 +29,7 @@ enum SidebarItem: Hashable {
         switch self {
         case .desk: "Research Desk"
         case .inbox: "Inbox"
+        case .atlas: "Knowledge Atlas"
         case .kind(let k): k.pluralTitle
         case .library: "All Sources"
         case .shelf(let s): s.title
@@ -44,6 +48,7 @@ enum SidebarItem: Hashable {
         switch self {
         case .desk: "rectangle.split.2x1"
         case .inbox: "tray"
+        case .atlas: "point.3.connected.trianglepath.dotted"
         case .kind(let k): k.symbol
         case .library: "books.vertical"
         case .shelf(let s): s.symbol
@@ -64,6 +69,7 @@ enum SidebarItem: Hashable {
         case .kind(let k): k
         case .library, .shelf: .source
         case .publications: .manuscript
+        case .atlas: .concept
         default: .note
         }
     }
@@ -71,7 +77,7 @@ enum SidebarItem: Hashable {
     /// Lists with their own content view instead of the generic record list.
     var isSpecialView: Bool {
         switch self {
-        case .desk, .publications, .proposals, .deleted, .strategy: true
+        case .desk, .atlas, .publications, .proposals, .deleted, .strategy: true
         default: false
         }
     }
@@ -107,7 +113,22 @@ final class AppModel {
     let store: RecordStore
     private(set) var revision = 0
 
-    var selection: SidebarItem? = .desk { didSet { if oldValue != selection { searchText = ""; selectedRecordID = nil } } }
+    var selection: SidebarItem? = .desk {
+        didSet {
+            guard oldValue != selection else { return }
+            searchText = ""
+            selectedRecordID = nil
+            if let selection { lastScope[Workspace(selection)] = selection }
+        }
+    }
+    /// The scope last shown in each workspace, so returning to a workspace restores it.
+    private var lastScope: [Workspace: SidebarItem] = [:]
+    /// Overview (the workspace's own interface), or list or table as secondary views, per workspace.
+    var presentations: [Workspace: Presentation] = [:]
+    /// The records entered in each workspace, outermost first: overview › dossier › hypothesis › source.
+    private(set) var trails: [Workspace: [RecordID]] = [:]
+    /// Canvas state of the Knowledge Atlas. Its layout is stored apart from research content.
+    let atlas: AtlasCanvasModel
     var selectedRecordID: RecordID?
     var selectedProposalID: String?
     var selectedRevisionID: String?
@@ -127,6 +148,10 @@ final class AppModel {
 
     init(store: RecordStore) {
         self.store = store
+        self.atlas = AtlasCanvasModel(layouts: CanvasLayoutStore(supportDirectory: store.supportDirectory))
+        if let raw = UserDefaults.standard.string(forKey: "shell.workspace"), let w = Workspace(rawValue: raw) {
+            selection = w.defaultScope
+        }
         store.onChange = { [weak self] in
             Task { @MainActor in self?.revision += 1 }
         }
@@ -184,7 +209,7 @@ final class AppModel {
                 return try searched(try store.unconnected(limit: 500))
             case .tag(let t):
                 return try store.search("#\(t) \(query)")
-            case .all, .desk, .publications, .proposals, .deleted, .strategy:
+            case .all, .desk, .atlas, .publications, .proposals, .deleted, .strategy:
                 return query.isEmpty ? try store.records() : try store.search(query)
             }
         } ?? []
@@ -241,6 +266,49 @@ final class AppModel {
         return perform { try store.records(.init(kinds: [.dossier], includeDone: false)) } ?? []
     }
 
+    // MARK: Workspaces
+
+    var workspace: Workspace { Workspace(selection ?? .desk) }
+
+    /// Shows a workspace in the scope it was last left in.
+    func go(to w: Workspace) {
+        UserDefaults.standard.set(w.rawValue, forKey: "shell.workspace")
+        guard w != workspace else { return }
+        selection = lastScope[w] ?? w.defaultScope
+    }
+
+    func presentation(_ w: Workspace) -> Presentation { presentations[w] ?? .overview }
+
+    func setPresentation(_ p: Presentation, for w: Workspace) {
+        presentations[w] = p
+        guard p != .overview, w == workspace, let sel = selection else { return }
+        // Lists need a record scope; the desk and the canvas are overviews of their own.
+        if sel == .atlas { selection = .kind(.theory) }
+        if sel == .desk { selection = .kind(.dossier) }
+    }
+
+    /// List or table, for the record-list views (outside the overview).
+    func mode(_ w: Workspace) -> RecordViewMode { presentation(w) == .table ? .table : .list }
+
+    var trail: [RecordID] { trails[workspace] ?? [] }
+
+    /// Opens a record as a place of its own inside the current workspace. Entering a record that is
+    /// already on the trail goes back to it, so the trail never loops.
+    func enter(_ id: RecordID) {
+        var t = trail
+        if let i = t.firstIndex(of: id) { t = Array(t.prefix(i + 1)) } else { t.append(id) }
+        trails[workspace] = t
+        selectedRecordID = id
+    }
+
+    /// Back to a point on the trail: 0 is the workspace's overview.
+    func back(to depth: Int) {
+        trails[workspace] = Array(trail.prefix(max(depth, 0)))
+        selectedRecordID = trail.last
+    }
+
+    var atlasCanvasShown: Bool { workspace == .atlas && presentation(.atlas) == .overview && trail.isEmpty }
+
     // MARK: Commands
 
     @discardableResult
@@ -264,7 +332,7 @@ final class AppModel {
         let r = Record(kind: .manuscript, title: "Untitled manuscript", body: "## Introduction\n\n")
         if let saved = perform({ try store.save(r) }) {
             selection = .kind(.manuscript)
-            selectedRecordID = saved.id
+            if presentation(.writing) == .overview { enter(saved.id) } else { selectedRecordID = saved.id }
         }
     }
 
@@ -288,12 +356,21 @@ final class AppModel {
     /// Shows a record, switching list if the current one does not contain it.
     func open(_ id: RecordID) {
         guard let r = record(id) else { return }
+        if atlasCanvasShown {   // stay on the canvas: bring the record into view instead
+            atlas.reveal(id)
+            selectedRecordID = id
+            return
+        }
+        if presentation(workspace) == .overview {   // go deeper without leaving the workspace
+            enter(id)
+            return
+        }
         if let sel = selection, !sel.isSpecialView, records(for: sel).contains(where: { $0.id == id }) {
             selectedRecordID = id
             return
         }
         selection = r.kind.area == .library ? .library : (r.kind.area == .inbox ? .inbox : .kind(r.kind))
-        selectedRecordID = id
+        if presentation(workspace) == .overview { enter(id) } else { selectedRecordID = id }
     }
 
     func addToDossier(_ record: Record, dossier: Record) {
@@ -396,8 +473,8 @@ final class AppModel {
 
     func loadExampleDossier() {
         if let d = perform({ try ResearchFixtures.load(into: store) }) {
-            selection = .kind(.dossier)
-            selectedRecordID = d.id
+            go(to: .research)
+            if presentation(.research) == .overview { enter(d.id) } else { selection = .kind(.dossier); selectedRecordID = d.id }
         }
     }
 }
