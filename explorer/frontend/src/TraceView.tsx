@@ -9,10 +9,14 @@ export function TraceView() {
   const cov = useAsync(() => api.get<any>(`/api/projects/${P.project.id}/coverage`), [P.project.id, P.version]);
   const impactId = P.params.get("impact") || (P.sel?.kind === "object" ? P.sel.id : null);
   const [impact, setImpact] = useState<any>(null);
+  const [chain, setChain] = useState<any>(null);
   useEffect(() => {
     setImpact(null);
     if (impactId) api.get(`/api/objects/${impactId}/impact`).then(setImpact).catch(() => setImpact(null));
-  }, [impactId, P.version]);
+    setChain(null);
+    const o = impactId ? P.byId.get(impactId) : null;
+    if (o && o.type_key === "requirement") api.get(`/api/projects/${P.project.id}/trace-chain/${o.stable_id}`).then(setChain).catch(() => setChain(null));
+  }, [impactId, P.version]); // eslint-disable-line react-hooks/exhaustive-deps
   const derives = (rid: string) => P.links.filter((l) => l.source_id === rid && (l.type_key === "derives_from" || l.type_key === "requested_by")).map((l) => P.byId.get(l.target_id)!).filter(Boolean);
   const Chip = ({ o, cls = "" }: { o: { id: string; stable_id: string; title?: string }; cls?: string }) => (
     <button className={`chip ${cls} ${P.sel?.kind === "object" && P.sel.id === o.id ? "on" : ""}`} onClick={() => P.select(o.id)} title={o.title}>{o.stable_id}</button>
@@ -56,6 +60,13 @@ export function TraceView() {
           {!sel ? <p className="muted small">Select any object (try a column such as <b>research_proposals.source_revision</b>) to see what a change to it would affect, and how we know.</p> : (
             <>
               <div className="row gap"><TypeTag type={sel.type_key} /><Id>{sel.stable_id}</Id> <b>{sel.title}</b></div>
+              {chain && (
+                <div className="chain">
+                  <div className="linkgroup-label">End-to-end trace · {chain.passed} of {chain.total}</div>
+                  <ul className="checks">{chain.checks.map((c: any) => <li key={c.step} className={c.passed ? "ok" : "no"}><span aria-hidden>{c.passed ? "✓" : "○"}</span> {c.label}<div className="muted small">{c.detail}</div></li>)}</ul>
+                  <p className="muted small">Each step is a link between objects that already exist: the source, the column, the test and the approved specification are the same records everywhere, never copies.</p>
+                </div>
+              )}
               {impact ? <ImpactList impact={impact} /> : <Loading />}
             </>
           )}

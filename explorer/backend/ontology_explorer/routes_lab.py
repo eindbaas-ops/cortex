@@ -555,8 +555,8 @@ def case_study(pid: str, redact: bool = False, fmt: str = Query("json", alias="f
 # ---------------------------------------------------------------- model library
 
 @router.get("/api/library")
-def lib_catalogue(kind: str | None = None, q: str | None = None, handle: str = A):
-    return {"models": run(handle, library.catalogue, kind, q), "kinds": [{"key": k, **v} for k, v in library.KINDS.items()]}
+def lib_catalogue(kind: str | None = None, q: str | None = None, approved_only: bool = False, handle: str = A):
+    return {"models": run(handle, library.catalogue, kind, q, approved_only), "kinds": [{"key": k, **v} for k, v in library.KINDS.items()]}
 
 
 @router.get("/api/projects/{pid}/models")
@@ -669,3 +669,78 @@ def agent_specs(project_key: str, handle: str = A):
         return {"schema": "explorer.spec-list/v1", "project": p["key"],
                 "specs": [s | {"export": f"/api/baselines/{s['id']}/export?format=json"} for s in library.agent_specs(conn, actor, p["id"])]}
     return run(handle, f)
+
+
+# ---------------------------------------------------------------- home digest
+
+@router.get("/api/home/digest")
+def home_digest(handle: str = A):
+    """What needs attention, across the projects this actor can read. Only real records; empty lists stay empty."""
+    def f(conn, actor):
+        from .db import rows as R
+        ws_ids = [w["id"] for w in core.list_workspaces(conn, actor)]
+        if not ws_ids:
+            return {"practice": None, "decisions": [], "reviews": [], "affected": []}
+        ids = [str(x) for x in ws_ids]
+        vis = core.visible_sql("o")
+        decisions = R(conn, f"""select o.id, o.stable_id, o.title, o.type_key, o.project_id, p.key as project_key, o.updated_at,
+                               o.attributes->>'decision' as decision
+                               from design_object o join project p on p.id=o.project_id
+                               where o.workspace_id = any(cast(:w as uuid[])) and o.type_key='decision' and o.retired_at is null
+                               and {vis} order by o.updated_at desc limit 5""", w=ids, u=actor["id"])
+        reviews = []
+        for r in R(conn, f"""select l.id, l.project_id, p.key as project_key, s.stable_id as a, t.stable_id as b, l.type_key
+                            from design_link l join project p on p.id=l.project_id
+                            join design_object s on s.id=l.source_id join design_object t on t.id=l.target_id
+                            join design_object o on o.id=l.source_id
+                            where l.workspace_id = any(cast(:w as uuid[])) and l.confidence='inferred' and l.retired_at is null
+                            and {vis} and {core.visible_sql('t')} order by l.created_at desc limit 5""", w=ids, u=actor["id"]):
+            reviews.append({"kind": "inferred_link", "project_id": str(r["project_id"]), "project_key": r["project_key"],
+                            "label": f"Confirm or reject inferred link {r['a']} {r['type_key'].replace('_', ' ')} {r['b']}", "view": "review"})
+        for r in R(conn, """select a.id, a.project_id, p.key as project_key, a.exercise_key, u.handle from exercise_attempt a
+                            join project p on p.id=a.project_id join app_user u on u.id=a.user_id
+                            where p.workspace_id = any(cast(:w as uuid[])) and a.status='submitted' order by a.submitted_at desc limit 5""", w=ids):
+            reviews.append({"kind": "attempt", "project_id": str(r["project_id"]), "project_key": r["project_key"],
+                            "label": f"Review the submitted exercise {r['exercise_key']} by {r['handle']}", "view": "practice"})
+        for m in library.catalogue(conn, actor):
+            if m.get("status") == "changed since approval":
+                reviews.append({"kind": "model", "project_id": m["project_id"], "project_key": m["project_key"],
+                                "label": f"{m['stable_id']} {m['title']} changed after approval", "view": "models", "sel": m["id"]})
+        affected = []
+        for p in R(conn, "select id, key from project where workspace_id = any(cast(:w as uuid[]))", w=ids):
+            try:
+                for a in retrieval.answers(conn, actor, p["id"]):
+                    if a.get("status") == "needs_revalidation":
+                        affected.append({"project_id": str(p["id"]), "project_key": p["key"], "view": "retrieval",
+                                         "label": f"Saved answer “{a['query'][:60]}” needs revalidation: {'; '.join(a.get('reasons', []))[:120]}"})
+            except ApiError:
+                pass
+        practice = next_practice(conn, actor)
+        return {"practice": practice, "decisions": decisions, "reviews": reviews[:8], "affected": affected[:8]}
+    return run(handle, f)
+
+
+def next_practice(conn, actor):
+    """The learner's next exercise: the Delta case first, then the transfer scenario once the case is done."""
+    from .db import row as R1
+    out = None
+    for key in ("DPS", "FOB"):
+        p = R1(conn, """select p.id from project p join workspace w on w.id=p.workspace_id
+                        join membership m on m.workspace_id=w.id and m.user_id=:u
+                        where w.slug='example-delta' and p.key=:k""", u=actor["id"], k=key)
+        if not p:
+            continue
+        try:
+            ex = exercises.list_exercises(conn, actor, p["id"])
+        except ApiError:
+            continue
+        nxt = ex.get("next")
+        started = [e for e in ex["exercises"] if e["status"] == "in_progress"]
+        done = sum(1 for e in ex["exercises"] if e["status"] in ("submitted", "reviewed"))
+        cur = started[0] if started else nxt
+        out = {"project_id": str(p["id"]), "scenario": ex.get("scenario"),
+               "exercise": cur and {k: cur[k] for k in ("key", "module", "title", "goal", "status", "view")},
+               "done": done, "total": len(ex["exercises"])}
+        if cur:
+            return out
+    return out

@@ -23,6 +23,7 @@ function MiniMap({ mini }: { mini: { nodes: [number, number, string][]; links: [
 export function Home() {
   const { toast } = useApp();
   const { data, error, loading, reload } = useAsync(() => api.get<{ workspaces: any[] }>("/api/home"), []);
+  const digest = useAsync(() => api.get<any>("/api/home/digest"), []);
   const [creating, setCreating] = useState<string | null>(null);
   const [form, setForm] = useState({ key: "", name: "", purpose: "", next_decision: "" });
   const [capture, setCapture] = useState({ text: "", project: "", type: "question" });
@@ -85,7 +86,9 @@ export function Home() {
         <button className="btn" onClick={doCapture} disabled={!capture.text.trim() || !all.length}>Capture</button>
       </section>
 
-      {wss.map((ws) => (
+      {digest.data && <Digest d={digest.data} />}
+
+      {wss.filter((ws) => ws.projects.length || creating === ws.id).map((ws) => (
         <section key={ws.id} className="space">
           <div className="space-head">
             <h2>{ws.name} <span className="muted small">{KIND_LABEL[ws.kind]}{ws.is_example ? " · example data, removable" : ""}</span></h2>
@@ -108,7 +111,6 @@ export function Home() {
               <button className="btn" type="button" onClick={() => setCreating(null)}>Cancel</button>
             </form>
           )}
-          {!ws.projects.length && creating !== ws.id && <Empty title="No projects in this space yet." />}
           <div className="tiles">
             {ws.projects.map((p: any) => (
               <a key={p.id} className="tile" href={href(p.id, p.last_view || "map", { sel: p.selected_id })}>
@@ -126,6 +128,51 @@ export function Home() {
           </div>
         </section>
       ))}
+      {wss.some((ws) => !ws.projects.length && creating !== ws.id) && (
+        <section className="space empty-spaces">
+          <span className="muted small">Empty spaces:</span>
+          {wss.filter((ws) => !ws.projects.length && creating !== ws.id).map((ws) => (
+            <span key={ws.id} className="row gap small"><b>{ws.name}</b>
+              {ws.role !== "viewer" && <button className="btn btn-sm btn-ghost" onClick={() => { setCreating(ws.id); setForm({ key: "", name: "", purpose: "", next_decision: "" }); }}>New project</button>}</span>
+          ))}
+        </section>
+      )}
     </div>
+  );
+}
+
+function Digest({ d }: { d: any }) {
+  const p = d.practice;
+  const any = p || d.decisions.length || d.reviews.length || d.affected.length;
+  if (!any) return null;
+  return (
+    <section className="digest" aria-label="What needs you">
+      {p && p.exercise && (
+        <a className="digest-card practice" href={href(p.project_id, "practice", { ex: p.exercise.key })}>
+          <h3>Continue practice</h3>
+          <div><span className="pill pill-soft">Module {p.exercise.module}</span> <b>{p.exercise.title}</b></div>
+          <div className="small muted">{p.exercise.goal}</div>
+          <div className="small">{p.done} of {p.total} exercises submitted · {p.exercise.status === "in_progress" ? "in progress" : "next up"}</div>
+        </a>
+      )}
+      {d.reviews.length > 0 && (
+        <div className="digest-card">
+          <h3>Pending reviews</h3>
+          {d.reviews.slice(0, 5).map((r: any, i: number) => <a key={i} className="digest-row small" href={href(r.project_id, r.view, r.sel ? { model: r.sel } : {})}><span className="key">{r.project_key}</span> {r.label}</a>)}
+        </div>
+      )}
+      {d.decisions.length > 0 && (
+        <div className="digest-card">
+          <h3>Recent decisions</h3>
+          {d.decisions.map((x: any) => <a key={x.id} className="digest-row small" href={href(x.project_id, "map", { sel: x.id })}><span className="key">{x.project_key}</span> {x.stable_id} {x.title} <span className="muted">{ago(x.updated_at)}</span></a>)}
+        </div>
+      )}
+      {d.affected.length > 0 && (
+        <div className="digest-card">
+          <h3>Affected by recent changes</h3>
+          {d.affected.map((x: any, i: number) => <a key={i} className="digest-row small" href={href(x.project_id, x.view, { tab: "answers" })}><span className="key">{x.project_key}</span> {x.label}</a>)}
+        </div>
+      )}
+    </section>
   );
 }

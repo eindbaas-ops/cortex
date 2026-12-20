@@ -1,0 +1,7 @@
+{"items": [
+  {"source_system": "n8n", "external_id": "n8n-demo-001", "external_revision": "1", "title": "Out-of-hours supplier rota (demo)",
+   "doc_type": "rota", "audience": "operations", "updated_at": "2026-11-25T08:00:00Z", "locator": "n8n://demo/rota",
+   "passages": [{"heading": "Rota", "body": "Out of hours, call the framework supplier on duty first. Synthetic demo content."}]},
+  {"source_system": "n8n", "external_id": "n8n-demo-002", "external_revision": "1", "title": "Unmapped audience (demo)",
+   "audience": "procurement-partners", "passages": [{"heading": "Note", "body": "This item must be refused: its audience has no permission mapping."}]}
+]}

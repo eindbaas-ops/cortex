@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, getActor, setActor, type Registry } from "./api";
 import { Home } from "./Home";
 import { ProjectPage } from "./Project";
+import { LibraryPage } from "./Library";
 import { AppCtx, ErrorBox, Id, Kbd, Loading, navigate, href, type Session, TypeTag, useRoute, useToasts, isTyping } from "./util";
 
 export function App() {
@@ -40,6 +41,7 @@ export function App() {
         <header className="topbar">
           <a className="brand" href="#/" title="Home">{session.product_name}</a>
           <div id="crumbs" className="crumbs" />
+          <a className={`btn btn-sm btn-ghost ${route.page === "library" ? "on" : ""}`} href="#/library" title="Every model across your workspaces">Model library</a>
           <button className="search-trigger" onClick={() => setPaletteOpen(true)} aria-label="Search">
             <span>Search title, ID or column</span><Kbd>⌘K</Kbd>
           </button>
@@ -55,15 +57,18 @@ export function App() {
               ))}
             </div>
           </details>
-          <label className="actor" title="Acting as (local user). The server enforces workspace membership for this user.">
+          <label className="actor" title="Local identity selector. There is no real authentication: switching identities is a simulation. The server enforces each identity's workspace membership and grants.">
             <span className="muted small">as</span>
             <select value={getActor() || session.actor.handle} onChange={(e) => { setActor(e.target.value); load(); navigate("#/"); }}>
-              {session.users.map((u) => <option key={u.handle} value={u.handle}>{u.display_name}</option>)}
+              <optgroup label="Local users">{session.users.filter((u) => !u.simulated).map((u) => <option key={u.handle} value={u.handle}>{u.display_name}</option>)}</optgroup>
+              {session.users.some((u) => u.simulated) && <optgroup label="Simulated personas (no real authentication)">
+                {session.users.filter((u) => u.simulated).map((u) => <option key={u.handle} value={u.handle}>{u.display_name}{u.kind === "service" ? " · service" : ""}</option>)}</optgroup>}
             </select>
+            <span className="pill sim-pill" title="No real sign-in. Approvals made here are local and simulated.">simulation</span>
           </label>
         </header>
         <main className="main">
-          {route.page === "home" ? <Home key={session.actor.handle} /> : <ProjectPage key={route.projectId + session.actor.handle} route={route} />}
+          {route.page === "home" ? <Home key={session.actor.handle} /> : route.page === "library" ? <LibraryPage key={session.actor.handle} /> : <ProjectPage key={route.projectId + session.actor.handle} route={route} />}
         </main>
         {paletteOpen && <Palette onClose={() => setPaletteOpen(false)} projectId={route.page === "project" ? route.projectId : undefined} />}
         {toasts}

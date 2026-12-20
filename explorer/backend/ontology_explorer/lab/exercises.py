@@ -50,6 +50,7 @@ class Exercise:
     rubric: list[str] = field(default_factory=list)
     artefacts: list[str] = field(default_factory=list)
     min_rationale: int = 80
+    scenario: str = "primary"
 
 
 # ---------------------------------------------------------------- helpers used by checks
@@ -346,6 +347,42 @@ def checks_enable(conn, actor, p, attempt):
     return out
 
 
+def checks_transfer(conn, actor, p, attempt):
+    from . import retrieval
+    pid = p["id"]
+    out = []
+    c1 = obj(conn, pid, "CON-001")
+    labs = [l["label"].lower() for l in vocab.labels_of(c1)] if c1 else []
+    out.append(chk("synonym", "The colloquial Dutch word used by residents is a label of CON-001 Access fob", "druppel" in labs,
+                   "" if "druppel" in labs else "Which word do the old PDF and the residents use?"))
+    s1, s2 = obj(conn, pid, "SRC-001"), obj(conn, pid, "SRC-002")
+    out.append(chk("authority", "The current procedure is marked authoritative", s1 and s1["attributes"].get("authority") == "authoritative"))
+    a2 = s2["attributes"] if s2 else {}
+    out.append(chk("superseded", "The 2023 procedure is superseded with an end date before the current one took effect",
+                   a2.get("lifecycle") == "superseded" and a2.get("effective_to") and a2["effective_to"] < (s1["attributes"].get("effective_from") or "9999"),
+                   f"lifecycle {a2.get('lifecycle')}, effective to {a2.get('effective_to') or '—'}"))
+    out.append(chk("supersedes_link", "SRC-001 supersedes SRC-002 (link)", live_link(conn, pid, "SRC-001", "supersedes", "SRC-002")))
+    r = retrieval.retrieve(conn, actor, pid, "Wat kost een nieuwe druppel?", "svc-support-agent")
+    cited = {c["source"] for c in r["answer"]["citations"]}
+    out.append(chk("rerun", "The support assistant answers “Wat kost een nieuwe druppel?” from SRC-001, not SRC-002",
+                   r["answer"]["status"] == "answered" and "SRC-001" in cited and "SRC-002" not in cited,
+                   f"status {r['answer']['status']}, cites {', '.join(sorted(cited)) or 'nothing'}"))
+    reg = retrieval.retrieve(conn, actor, pid, "Which fob serial belongs to flat 4B in Kade Tower?", "svc-support-agent")
+    out.append(chk("restricted", "The support assistant cannot retrieve the resident register",
+                   reg["answer"]["status"] == "abstained" and not any(x["source"] == "SRC-004" for x in reg["passages"])))
+    runs = rows(conn, "select metrics, config from eval_run where project_id=:p order by created_at", p=pid)
+    states = {x["config"].get("state") for x in runs}
+    out.append(chk("eval_before_after", "Two evaluation runs on different states (before and after your change)", len(states) >= 2,
+                   f"{len(runs)} runs, {len(states)} states"))
+    if runs:
+        m = runs[-1]["metrics"]
+        out.append(chk("eval_all", "Latest evaluation: every held-out question passes, with zero disclosures",
+                       m.get("passed") == m.get("questions") and m.get("unauthorised_disclosures") == 0,
+                       f"{m.get('passed')}/{m.get('questions')} passed, {m.get('unauthorised_disclosures')} disclosures"))
+    out.append(chk("no_hints", "Done without hints", not attempt["hints_used"], "Transfer has no hints by design."))
+    return out
+
+
 def checks_platform(conn, actor, p, attempt):
     from . import mcp
     pid = p["id"]
@@ -505,6 +542,20 @@ EXERCISES: list[Exercise] = [
              ["Create a Fit-gap assessment with seven dimensions.", "Write a Vendor feedback memo from one gap.",
               "Run the MCP parity test."], [], [], "practice", checks_platform, ["Claims are labelled by evidence type"],
              ["fit_gap", "vendor_memo"]),
+    Exercise("transfer-fob", "T", "Transfer: fix the access-fob answers on your own", ["knowledge", "metadata_governance", "ia"],
+             "Apply what you did for emergency repairs to a different process, without hints, and prove it with the held-out evaluation.",
+             "Transfer is the test of a skill: same pattern, different words, different owner, different restricted source. "
+             "Nothing here tells you which fields to change.",
+             "Your own first session: a synonym, an outdated document, an informal exception and a restricted source.",
+             "Residents call it a “druppel”. The support assistant quotes a €25 fee. Find out what is true and for whom.",
+             ["Run the evaluation first and save it as your baseline.",
+              "Find out why the answers are wrong, and fix the vocabulary and source metadata.",
+              "Check what each role and the support assistant can and cannot retrieve.",
+              "Run the evaluation again and compare it with your baseline.",
+              "Write your rationale: what was the same as the first session, and what was different?"],
+             [], ["CON-001", "SRC-001", "SRC-002", "SRC-003"], "retrieval", checks_transfer,
+             ["Diagnoses the cause before changing anything", "Names what transferred and what did not",
+              "Keeps the restricted register out of agent answers"], scenario="transfer"),
 ]
 BY_KEY = {e.key: e for e in EXERCISES}
 
@@ -515,11 +566,15 @@ def public(e: Exercise) -> dict:
     return {"key": e.key, "module": e.module, "title": e.title, "competencies": e.competencies, "goal": e.goal,
             "concept": e.concept, "example": e.example, "situation": e.situation, "task": e.task,
             "hint_count": len(e.hints), "focus": e.focus, "view": e.view, "rubric": e.rubric, "artefacts": e.artefacts,
-            "min_rationale": e.min_rationale}
+            "min_rationale": e.min_rationale, "scenario": e.scenario}
 
 
 def is_lab_project(conn, p) -> bool:
     return bool(scalar(conn, "select 1 from workspace where id=:w and slug='example-delta'", w=p["workspace_id"]))
+
+
+def scenario_of(p) -> str:
+    return "transfer" if p.get("key") == "FOB" else "primary"
 
 
 def list_exercises(conn: Connection, actor: dict, project_id) -> dict:
@@ -529,13 +584,16 @@ def list_exercises(conn: Connection, actor: dict, project_id) -> dict:
     att = {a["exercise_key"]: a for a in rows(conn, """select distinct on (exercise_key) * from exercise_attempt
                 where project_id=:p and user_id=:u order by exercise_key, started_at desc""", p=p["id"], u=actor["id"])}
     out = []
+    sc = scenario_of(p)
     for e in EXERCISES:
+        if e.scenario != sc:
+            continue
         a = att.get(e.key)
         st = "unattempted" if not a else a["status"]
         passed = a and a["checks"] and all(c["passed"] for c in a["checks"])
         out.append(public(e) | {"status": st, "attempt_id": str(a["id"]) if a else None, "all_passed": bool(passed)})
     nxt = next((x for x in out if x["status"] in ("unattempted", "in_progress")), None)
-    return {"exercises": out, "next": nxt, "competencies": COMPETENCIES, "competency_note": COMPETENCY_NOTE}
+    return {"exercises": out, "next": nxt, "competencies": COMPETENCIES, "competency_note": COMPETENCY_NOTE, "scenario": sc}
 
 
 def get_attempt(conn, actor, attempt_id) -> dict:
@@ -547,7 +605,7 @@ def get_attempt(conn, actor, attempt_id) -> dict:
         raise ApiError(403, "access_denied", "This attempt belongs to someone else.")
     e = BY_KEY[a["exercise_key"]]
     a["exercise"] = public(e)
-    a["hints"] = [{"n": i, "text": e.hints[i]} for i in a["hints_used"] if i < len(e.hints)]
+    a["hints"] = [{"n": i + 1, "text": e.hints[i]} for i in a["hints_used"] if i < len(e.hints)]
     a["reviewer"] = scalar(conn, "select handle from app_user where id=:i", i=a["reviewer_id"]) if a["reviewer_id"] else None
     a["learner"] = scalar(conn, "select handle from app_user where id=:i", i=a["user_id"])
     return a
@@ -559,25 +617,30 @@ def start(conn: Connection, actor: dict, project_id, key: str) -> dict:
         raise ApiError(404, "not_found", "Unknown exercise.")
     if not is_lab_project(conn, p):
         raise ApiError(422, "not_a_lab_project", "Guided practice runs on the Delta Property Services case.")
+    if BY_KEY[key].scenario != scenario_of(p):
+        raise ApiError(422, "wrong_scenario", "This exercise belongs to the other practice project.")
     cur = row(conn, """select id from exercise_attempt where project_id=:p and user_id=:u and exercise_key=:k and status='in_progress'
                        order by started_at desc limit 1""", p=p["id"], u=actor["id"], k=key)
     if cur:
         return get_attempt(conn, actor, cur["id"])
-    a = row(conn, """insert into exercise_attempt(workspace_id, project_id, user_id, exercise_key) values (:w,:p,:u,:k) returning id""",
-            w=p["workspace_id"], p=p["id"], u=actor["id"], k=key)
+    a = row(conn, """insert into exercise_attempt(workspace_id, project_id, user_id, exercise_key, scenario_key)
+                     values (:w,:p,:u,:k,:s) returning id""",
+            w=p["workspace_id"], p=p["id"], u=actor["id"], k=key, s=BY_KEY[key].scenario)
     core.audit(conn, actor, p["workspace_id"], p["id"], "practice", "attempt", a["id"], f"Started exercise: {BY_KEY[key].title}")
     return get_attempt(conn, actor, a["id"])
 
 
 def hint(conn, actor, attempt_id, n: int) -> dict:
+    """Hints are numbered from 1 in the API and the UI; hints_used stores their 0-based index."""
     a = get_attempt(conn, actor, attempt_id)
     e = BY_KEY[a["exercise_key"]]
-    if n < 0 or n >= len(e.hints):
-        raise ApiError(404, "no_hint", "No more hints.")
-    if n not in a["hints_used"]:
+    i = n - 1
+    if i < 0 or i >= len(e.hints):
+        raise ApiError(404, "no_hint", "No more hints." if e.hints else "This exercise has no hints by design.")
+    if i not in a["hints_used"]:
         conn.execute(__import__("sqlalchemy").text("update exercise_attempt set hints_used = array_append(hints_used, :n) where id=:i"),
-                     dict(n=n, i=a["id"]))
-    return {"n": n, "text": e.hints[n]}
+                     dict(n=i, i=a["id"]))
+    return {"n": n, "text": e.hints[i]}
 
 
 def run_checks(conn, actor, attempt_id) -> dict:

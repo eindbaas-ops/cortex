@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "explorer.model/v1",
+  "title": "Approved model as served to agents",
+  "type": "object",
+  "required": ["schema", "project", "id", "kind", "title", "revision", "approval", "structure"],
+  "properties": {
+    "schema": {"const": "explorer.model/v1"},
+    "project": {"type": "string"}, "id": {"type": "string", "pattern": "^MOD-[0-9]{3,}$"},
+    "kind": {"enum": ["er", "pg_schema", "process", "decision_tree", "architecture", "ontology", "taxonomy", "traceability", "n8n_workflow", "agent_workflow", "api_contract"]},
+    "title": {"type": "string"}, "revision": {"type": "integer", "minimum": 1}, "latest_revision": {"type": "integer"},
+    "approval": {"type": "object", "required": ["approved_by", "approved_at", "content_sha256"],
+      "properties": {"approved_by": {"type": ["string", "null"]}, "approved_at": {"type": "string"}, "reason": {"type": "string"},
+                     "content_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}},
+    "owner": {"type": "string"}, "provenance": {"type": "string"}, "origin": {"enum": ["generated", "imported", "authored"]},
+    "dependencies": {"type": "array"}, "describes": {"type": "array"},
+    "structure": {"type": "object", "required": ["nodes", "edges"],
+      "properties": {
+        "nodes": {"type": "array", "items": {"type": "object", "required": ["id", "kind", "label"],
+          "properties": {"id": {"type": "string"}, "kind": {"type": "string"}, "label": {"type": "string"}, "attrs": {"type": "object"}, "group": {"type": "string"}}}},
+        "edges": {"type": "array", "items": {"type": "object", "required": ["source", "target", "kind"],
+          "properties": {"id": {"type": "string"}, "source": {"type": "string"}, "target": {"type": "string"}, "kind": {"type": "string"}, "label": {"type": "string"}, "attrs": {"type": "object"}}}},
+        "groups": {"type": "array"}}},
+    "source": {"type": "object"}
+  }
+}

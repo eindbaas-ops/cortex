@@ -21,8 +21,9 @@ STATES = ["unattempted", "practised", "validated_on_fixtures", "independently_re
 
 def skills(conn: Connection, actor: dict, project_id) -> dict:
     p = core.load_project(conn, actor, project_id)
+    # Attempts from every practice project in this workspace, so transfer work counts next to the first case.
     latest = {a["exercise_key"]: a for a in rows(conn, """select distinct on (exercise_key) * from exercise_attempt
-               where project_id=:p and user_id=:u order by exercise_key, started_at desc""", p=p["id"], u=actor["id"])}
+               where workspace_id=:w and user_id=:u order by exercise_key, started_at desc""", w=p["workspace_id"], u=actor["id"])}
     observed = rows(conn, "select * from onboarding_session where project_id=:p and mode='observed' and consent", p=p["id"])
     out = []
     for c in X.COMPETENCIES:

@@ -172,3 +172,43 @@ def test_composer_trace_reports_each_step(client, cmp):
     steps = {c["step"]: c["passed"] for c in r["checks"]}
     assert steps["test"] is True and steps["no_copies"] is True
     assert set(steps) == {"source", "data", "test", "spec", "no_copies"}
+
+
+def test_transfer_scenario_without_hints(client, delta):
+    ws = [w for w in client.get("/api/home").json()["workspaces"] if w["slug"] == "example-delta"][0]
+    fob = [p for p in ws["projects"] if p["key"] == "FOB"][0]["id"]
+    ex = client.get(f"/api/projects/{fob}/exercises").json()
+    assert [e["key"] for e in ex["exercises"]] == ["transfer-fob"] and ex["exercises"][0]["hint_count"] == 0
+    assert client.post(f"/api/projects/{fob}/exercises/first-session/start").status_code == 422, "exercises stay in their scenario"
+    ev0 = client.post(f"/api/projects/{fob}/eval/runs", json={"label": "baseline"}).json()
+    assert {x["key"] for x in ev0["results"] if not x["retrieval_ok"]} == {"T01", "T03", "T04"}
+    before = ask(client, fob, "Wat kost een nieuwe druppel?", "svc-support-agent")
+    assert cited(before) == ["SRC-002"] and "25" in before["answer"]["text"]
+    ids = {o["stable_id"]: o["id"] for o in client.get(f"/api/projects/{fob}/graph").json()["objects"]}
+    con = obj(client, ids["CON-001"])
+    assert client.post(f"/api/concepts/{con['id']}/labels", json={"label": "druppel", "lang": "nl", "kind": "synonym",
+                       "expected_version": con["lock_version"]}).status_code == 200
+    s1, s2 = client.get(f"/api/sources/{ids['SRC-001']}").json(), client.get(f"/api/sources/{ids['SRC-002']}").json()
+    client.patch(f"/api/sources/{s1['id']}", json={"expected_version": s1["lock_version"],
+                 "attributes": {"authority": "authoritative"}, "reason": "Current version"})
+    client.patch(f"/api/sources/{s2['id']}", json={"expected_version": s2["lock_version"], "reason": "Replaced by v2",
+                 "attributes": {"lifecycle": "superseded", "authority": "superseded", "effective_to": "2026-06-30"}})
+    client.post("/api/links", json={"type_key": "supersedes", "source_id": s1["id"], "target_id": s2["id"], "reason": "v2"})
+    ev1 = client.post(f"/api/projects/{fob}/eval/runs", json={"label": "after"}).json()
+    assert ev1["metrics"]["passed"] == ev1["metrics"]["questions"] == 10
+    assert ev1["metrics"]["unauthorised_disclosures"] == 0 and ev1["metrics"]["forbidden_citations"] == 0
+    att = client.post(f"/api/projects/{fob}/exercises/transfer-fob/start").json()
+    chk = client.post(f"/api/attempts/{att['id']}/check").json()
+    assert chk["passed"] == chk["total"], [c for c in chk["checks"] if not c["passed"]]
+    case = client.get("/api/lab/case").json()
+    assert case["project_id"] != fob, "the Delta case entry point still opens the primary project"
+
+
+def test_hints_are_numbered_from_one(client, delta):
+    pid = delta["pid"]
+    att = client.post(f"/api/projects/{pid}/exercises/02-taxonomy/start").json()
+    h1 = client.post(f"/api/attempts/{att['id']}/hint/1").json()
+    assert h1["n"] == 1 and h1["text"].startswith("The cycle came from an old menu")
+    assert client.post(f"/api/attempts/{att['id']}/hint/2").status_code == 200
+    assert client.post(f"/api/attempts/{att['id']}/hint/3").status_code == 404
+    assert [h["n"] for h in client.get(f"/api/attempts/{att['id']}").json()["hints"]] == [1, 2]

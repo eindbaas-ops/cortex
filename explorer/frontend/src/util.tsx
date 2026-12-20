@@ -5,12 +5,14 @@ import type { ObjectType, Registry } from "./api";
 
 export type Route =
   | { page: "home" }
+  | { page: "library" }
   | { page: "project"; projectId: string; view: string; params: URLSearchParams };
 
 export function parseRoute(hash: string): Route {
   const h = hash.replace(/^#\/?/, "");
   const [path, qs] = h.split("?");
   const parts = path.split("/").filter(Boolean);
+  if (parts[0] === "library") return { page: "library" };
   if (parts[0] === "p" && parts[1]) {
     return { page: "project", projectId: parts[1], view: parts[2] || "", params: new URLSearchParams(qs || "") };
   }
@@ -43,7 +45,8 @@ export function useRoute(): Route {
 
 // ---------------------------------------------------------------- app context
 
-export type Session = { actor: { handle: string; display_name: string }; users: { handle: string; display_name: string }[];
+export type SessionUser = { handle: string; display_name: string; kind?: string; simulated?: boolean; role_label?: string };
+export type Session = { actor: { handle: string; display_name: string }; users: SessionUser[];
   product_name: string; integrations: { key: string; label: string; state: string; enabled: boolean; note: string }[] };
 
 type Toast = { id: number; kind: "ok" | "error" | "warn"; text: string };
@@ -69,7 +72,7 @@ export function useToasts() {
 
 // ---------------------------------------------------------------- small components
 
-export const FAMILY_GLYPH: Record<string, string> = { business: "◆", engineering: "■", data: "▤", research: "●", automation: "▲" };
+export const FAMILY_GLYPH: Record<string, string> = { business: "◆", engineering: "■", data: "▤", research: "●", automation: "▲", knowledge: "✦", modeling: "◇" };
 
 export function TypeTag({ type, compact }: { type: string; compact?: boolean }) {
   const { typeOf } = useApp();

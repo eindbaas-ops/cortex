@@ -7,15 +7,38 @@ import { RequirementsView } from "./RequirementsView";
 import { DataModelView } from "./DataModelView";
 import { TraceView } from "./TraceView";
 import { ReviewView } from "./ReviewView";
+import { GovernanceView, RetrievalView, SourcesView, VocabularyView } from "./LabViews";
+import { GuidedPanel, PracticeView, useGuided } from "./Practice";
+import { ModelsView } from "./Library";
 import { ErrorBox, href, isTyping, Kbd, Loading, navigate, type Route, useApp, ago } from "./util";
 
-export const VIEWS = [
-  { key: "map", label: "Project map", short: "Map" },
-  { key: "requirements", label: "Requirements", short: "Reqs" },
-  { key: "data", label: "Data model", short: "Data" },
-  { key: "trace", label: "Traceability", short: "Trace" },
-  { key: "review", label: "Review", short: "Review" },
-];
+export type ViewDef = { key: string; label: string; short: string };
+const ALL_VIEWS: Record<string, ViewDef> = {
+  map: { key: "map", label: "Project map", short: "Map" },
+  vocabulary: { key: "vocabulary", label: "Vocabulary", short: "Vocabulary" },
+  sources: { key: "sources", label: "Sources", short: "Sources" },
+  governance: { key: "governance", label: "Governance", short: "Governance" },
+  retrieval: { key: "retrieval", label: "Retrieval", short: "Retrieval" },
+  practice: { key: "practice", label: "Practice", short: "Practice" },
+  requirements: { key: "requirements", label: "Requirements", short: "Reqs" },
+  data: { key: "data", label: "Data model", short: "Data" },
+  trace: { key: "trace", label: "Traceability", short: "Trace" },
+  models: { key: "models", label: "Models", short: "Models" },
+  review: { key: "review", label: "Review", short: "Review" },
+};
+// Only views that have something to work on: the lab views where the context lab lives, requirement views where there
+// are requirements, the data model where there are tables.
+export function viewsFor(p: Graph["project"], objects: Obj[]): ViewDef[] {
+  const has = (t: string) => objects.some((o) => o.type_key === t);
+  const keys = ["map"];
+  if (p.workspace_slug === "example-delta") keys.push("vocabulary", "sources", "governance", "retrieval", "practice");
+  if (has("requirement")) keys.push("requirements");
+  if (has("db_table")) keys.push("data");
+  if (has("requirement")) keys.push("trace");
+  keys.push("models", "review");
+  return keys.map((k) => ALL_VIEWS[k]);
+}
+export const VIEWS = Object.values(ALL_VIEWS);
 
 type UndoEntry = { label: string; undo: () => Promise<void> };
 type Sel = { kind: "object" | "link"; id: string } | null;
@@ -104,6 +127,11 @@ export function ProjectPage({ route }: { route: Extract<Route, { page: "project"
     navigate(href(pid, v, { ...keep, ...extra }));
   }, [pid, selId, linkId]);
 
+  // lab and model views carry their own detail panes: start them with the inspector closed unless something is selected
+  useEffect(() => {
+    if (["vocabulary", "sources", "governance", "retrieval", "practice", "models"].includes(view) && !selId && !linkId) setInspectorOpen(false);
+  }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const pushUndo = useCallback((e: UndoEntry) => setUndo((s) => [...s.slice(-49), e]), []);
   const undo = useCallback(async () => {
     const e = undoStack[undoStack.length - 1];
@@ -114,6 +142,10 @@ export function ProjectPage({ route }: { route: Extract<Route, { page: "project"
   }, [undoStack, toast, reload]);
 
   const byId = useMemo(() => new Map((graph?.objects || []).map((o) => [o.id, o])), [graph]);
+  const shown = useMemo(() => (graph ? viewsFor(graph.project, graph.objects) : []), [graph]);
+  const viewsRef = useRef<ViewDef[]>([]);
+  viewsRef.current = shown;
+  const guided = useGuided();
 
   const createObject: PCtx["createObject"] = async (type_key, title, opts = {}) => {
     try {
@@ -176,7 +208,7 @@ export function ProjectPage({ route }: { route: Extract<Route, { page: "project"
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !e.shiftKey) { e.preventDefault(); undo(); return; }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const n = parseInt(e.key, 10);
-      if (n >= 1 && n <= VIEWS.length) { setView(VIEWS[n - 1].key); }
+      if (n >= 1 && n <= viewsRef.current.length) { setView(viewsRef.current[n - 1].key); }
       if (e.key === "Escape") { select(null); }
       if (e.key === "[") setNavOpen((x) => !x);
       if (e.key === "]") setInspectorOpen((x) => !x);
@@ -196,7 +228,8 @@ export function ProjectPage({ route }: { route: Extract<Route, { page: "project"
     undoLabel: undoStack.length ? undoStack[undoStack.length - 1].label : null,
     createObject, patchObject, createLink, deleteLink, lastVisit, inspectorOpen, setInspectorOpen,
   };
-  const V = VIEWS.find((v) => v.key === view) || VIEWS[0];
+  const V = shown.find((v) => v.key === view) || ALL_VIEWS[view] || shown[0];
+  const isLab = p.workspace_slug === "example-delta";
   return (
     <ProjectCtx.Provider value={ctx}>
       {crumbs && createPortal(
@@ -209,7 +242,7 @@ export function ProjectPage({ route }: { route: Extract<Route, { page: "project"
         <aside className="leftnav" aria-label="Project navigation">
           <button className="collapse" onClick={() => setNavOpen(!navOpen)} title="Toggle navigation ([)">{navOpen ? "‹" : "›"}</button>
           <div className="nav-section">
-            {VIEWS.map((v, i) => (
+            {shown.map((v, i) => (
               <button key={v.key} className={`nav-item ${v.key === view ? "active" : ""}`} onClick={() => setView(v.key)} title={`${v.label} (${i + 1})`}>
                 <span className="nav-num">{i + 1}</span><span className="nav-label">{v.label}</span>
               </button>
@@ -238,14 +271,30 @@ export function ProjectPage({ route }: { route: Extract<Route, { page: "project"
                 ))}
               </div>
               <div className="nav-foot muted small">
-                <div><Kbd>1</Kbd>–<Kbd>5</Kbd> views · <Kbd>⌘K</Kbd> search</div>
+                <div><Kbd>1</Kbd>–<Kbd>{Math.min(shown.length, 9)}</Kbd> views · <Kbd>⌘K</Kbd> search</div>
+                {isLab && (
+                  <label className="row gap guided-toggle" title="Show the goal, worked example, task, hint and checks of your current exercise above every view">
+                    <input type="checkbox" checked={guided.on} onChange={(e) => guided.set(e.target.checked)} /> Guided mode
+                  </label>
+                )}
                 <div><Kbd>⌘Z</Kbd> undo{ctx.undoLabel ? ` (${ctx.undoLabel})` : ""} · <Kbd>[</Kbd><Kbd>]</Kbd> panels</div>
               </div>
             </>
           )}
         </aside>
         <section className="center" aria-label={V.label}>
+          <nav className="view-switcher" aria-label="Views">
+            {shown.map((v) => <button key={v.key} className={v.key === view ? "active" : ""} aria-current={v.key === view ? "page" : undefined} onClick={() => setView(v.key)}>{v.short}</button>)}
+            {isLab && <button className={guided.on ? "active" : ""} onClick={() => guided.set(!guided.on)} aria-pressed={guided.on}>Guided</button>}
+          </nav>
+          {isLab && guided.on && view !== "practice" && <GuidedPanel view={view} />}
           {view === "map" && <MapView savedViews={views} onViewsChange={setViews} />}
+          {view === "vocabulary" && <VocabularyView />}
+          {view === "sources" && <SourcesView />}
+          {view === "governance" && <GovernanceView />}
+          {view === "retrieval" && <RetrievalView />}
+          {view === "practice" && <PracticeView />}
+          {view === "models" && <ModelsView />}
           {view === "requirements" && <RequirementsView />}
           {view === "data" && <DataModelView />}
           {view === "trace" && <TraceView />}

@@ -109,6 +109,8 @@ def seed(conn: Connection, ramon: dict) -> dict:
     execute(conn, "insert into membership(workspace_id, user_id, role) values (:w,:u,'owner') on conflict do nothing",
             w=ws["id"], u=ramon["id"])
     ensure_personas(conn, ws)
+    from . import transfer_seed
+    transfer_seed.seed(conn, ramon, ws)
     if scalar(conn, "select 1 from project where workspace_id=:w and key=:k", w=ws["id"], k=PROJECT_KEY):
         return ws
     p = core.create_project(conn, ramon, ws["id"], PROJECT_KEY, "Emergency repair knowledge",
@@ -360,8 +362,8 @@ def reset(conn: Connection, actor: dict) -> dict:
         purge(conn, ws["id"])
     seed(conn, actor)
     ws = row(conn, "select * from workspace where slug=:s", s=SLUG)
-    p = row(conn, "select id from project where workspace_id=:w and key=:k", w=ws["id"], k=PROJECT_KEY)
-    return {"reset": SLUG, "project_id": str(p["id"])}
+    ps = {r["key"]: str(r["id"]) for r in rows(conn, "select id, key from project where workspace_id=:w", w=ws["id"])}
+    return {"reset": SLUG, "project_id": ps[PROJECT_KEY], "projects": ps}
 
 
 def purge(conn: Connection, workspace_id) -> None:

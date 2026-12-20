@@ -1,0 +1,17 @@
+{
+  "name": "Delta ingest demo (local only)",
+  "nodes": [
+    {"id": "1", "name": "Manual trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [0, 0], "parameters": {}},
+    {"id": "2", "name": "Fixture items", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [240, 0],
+     "parameters": {"jsCode": "return [{ json: { items: [ { source_system: 'n8n', external_id: 'n8n-demo-001', external_revision: '1', title: 'Out-of-hours supplier rota (demo)', audience: 'operations', passages: [ { heading: 'Rota', body: 'Out of hours, call the framework supplier on duty first. Synthetic demo content.' } ] } ] } }];"}},
+    {"id": "3", "name": "POST to Explorer webhook", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4, "position": [480, 0],
+     "parameters": {"method": "POST", "url": "http://127.0.0.1:8765/api/projects/REPLACE_WITH_DPS_PROJECT_ID/ingest/webhook",
+                    "sendHeaders": true, "headerParameters": {"parameters": [{"name": "X-Explorer-Actor", "value": "ramon"}]},
+                    "sendBody": true, "specifyBody": "json", "jsonBody": "={{ $json }}"}}
+  ],
+  "connections": {
+    "Manual trigger": {"main": [[{"node": "Fixture items", "type": "main", "index": 0}]]},
+    "Fixture items": {"main": [[{"node": "POST to Explorer webhook", "type": "main", "index": 0}]]}
+  },
+  "meta": {"note": "Runs against a local n8n only. Hosted n8n cannot reach 127.0.0.1 and must not be pointed at it."}
+}

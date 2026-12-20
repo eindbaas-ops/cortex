@@ -10,6 +10,8 @@
 #   scripts/explorer backup [f] pg_dump the Explorer database to a file (default .data/backups/<timestamp>.dump)
 #   scripts/explorer restore f  restore a dump into the Explorer database (stops the API first)
 #   scripts/explorer reset      stop everything and delete .data (all local Explorer data)
+#   scripts/explorer mcp [id]   read-only MCP server on stdio, acting as a local identity (default svc-support-agent)
+#   scripts/explorer ingest-demo  post the n8n demo items to the local webhook (API must be running; offline)
 #
 # Everything binds to 127.0.0.1. Data lives in explorer/.data (git-ignored).
 set -euo pipefail
@@ -43,6 +45,7 @@ as_pg() {
 }
 
 PY() { if [ -x "$VENV/bin/python" ]; then "$VENV/bin/python" "$@"; else python3 "$@"; fi; }
+PYBIN="$( [ -x "$VENV/bin/python" ] && echo "$VENV/bin/python" || echo python3 )"
 
 pg_running() { as_pg "$PGBIN/pg_ctl" -D "$PGDATA" status >/dev/null 2>&1; }
 
@@ -109,7 +112,6 @@ case "$cmd" in
     elif curl -fs "http://127.0.0.1:$APIPORT/api/health" >/dev/null 2>&1; then
       echo "Port $APIPORT is already serving an API not started from this pid file. Run scripts/explorer stop first."; exit 1
     else
-      PYBIN="$( [ -x "$VENV/bin/python" ] && echo "$VENV/bin/python" || echo python3 )"
       ( cd "$ROOT/backend" && EXPLORER_STATIC_DIR="$ROOT/frontend/dist" exec nohup "$PYBIN" -m uvicorn ontology_explorer.app:app \
           --host 127.0.0.1 --port "$APIPORT" ) > "$LOG/api.log" 2>&1 < /dev/null &
       echo $! > "$DATA/api.pid"
@@ -154,6 +156,17 @@ case "$cmd" in
     psql_admin -d postgres -c "create database \"$DB\"" >/dev/null
     as_pg "$PGBIN/pg_restore" -h 127.0.0.1 -p "$PGPORT" -U explorer_admin -d "$DB" --no-owner < "$f"
     echo "Restored $f. Run scripts/explorer start."
+    ;;
+  mcp)
+    pg_start >/dev/null 2>&1 || true; export_env
+    cd "$ROOT/backend" && exec "$PYBIN" -m ontology_explorer.lab.mcp "${1:-svc-support-agent}"
+    ;;
+  ingest-demo)
+    PORT="${EXPLORER_PORT:-8765}"
+    PID_DPS="$(curl -fsS -H 'X-Explorer-Actor: ramon' "http://127.0.0.1:$PORT/api/lab/case" | "$PYBIN" -c 'import sys,json; print(json.load(sys.stdin).get("project_id") or "")')"
+    [ -n "$PID_DPS" ] || { echo "The Delta case is not available. Is the API running?"; exit 1; }
+    curl -fsS -X POST -H 'Content-Type: application/json' -H 'X-Explorer-Actor: ramon' \
+      --data @"$ROOT/examples/n8n/delta-ingest-items.json" "http://127.0.0.1:$PORT/api/projects/$PID_DPS/ingest/webhook"; echo
     ;;
   reset)
     "$0" stop || true
