@@ -1,0 +1,127 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { api, getActor, setActor, type Registry } from "./api";
+import { Home } from "./Home";
+import { ProjectPage } from "./Project";
+import { AppCtx, ErrorBox, Id, Kbd, Loading, navigate, href, type Session, TypeTag, useRoute, useToasts, isTyping } from "./util";
+
+export function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [registry, setRegistry] = useState<Registry | null>(null);
+  const [error, setError] = useState<any>(null);
+  const { toast, view: toasts } = useToasts();
+  const route = useRoute();
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const load = useCallback(() => {
+    setError(null);
+    Promise.all([api.get<Session>("/api/session"), api.get<Registry>("/api/registry")])
+      .then(([s, r]) => { setSession(s); setRegistry(r); document.title = s.product_name; })
+      .catch(setError);
+  }, []);
+  useEffect(load, [load]);
+
+  useEffect(() => {
+    const f = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPaletteOpen(true); }
+      else if (e.key === "/" && !isTyping(e)) { e.preventDefault(); setPaletteOpen(true); }
+    };
+    window.addEventListener("keydown", f);
+    return () => window.removeEventListener("keydown", f);
+  }, []);
+
+  if (error) return <div className="boot"><ErrorBox error={error} onRetry={load} /></div>;
+  if (!session || !registry) return <div className="boot"><Loading label="Opening workspace" /></div>;
+
+  const typeOf = (k: string) => registry.object_types.find((t) => t.key === k);
+  const disabled = session.integrations.filter((i) => !i.enabled);
+  return (
+    <AppCtx.Provider value={{ registry, session, toast, typeOf, reloadSession: load }}>
+      <div className="app">
+        <header className="topbar">
+          <a className="brand" href="#/" title="Home">{session.product_name}</a>
+          <div id="crumbs" className="crumbs" />
+          <button className="search-trigger" onClick={() => setPaletteOpen(true)} aria-label="Search">
+            <span>Search title, ID or column</span><Kbd>⌘K</Kbd>
+          </button>
+          <details className="integrations">
+            <summary title="External integrations">
+              <span className="dot dot-off" /> Local only
+            </summary>
+            <div className="popover">
+              <div className="popover-title">External integrations</div>
+              <p className="muted small">The Explorer is fully usable with every integration below disabled. Nothing here is contacted.</p>
+              {disabled.map((i) => (
+                <div key={i.key} className="integration-row"><b>{i.label}</b> <span className="pill">{i.state}</span><div className="muted small">{i.note}</div></div>
+              ))}
+            </div>
+          </details>
+          <label className="actor" title="Acting as (local user). The server enforces workspace membership for this user.">
+            <span className="muted small">as</span>
+            <select value={getActor() || session.actor.handle} onChange={(e) => { setActor(e.target.value); load(); navigate("#/"); }}>
+              {session.users.map((u) => <option key={u.handle} value={u.handle}>{u.display_name}</option>)}
+            </select>
+          </label>
+        </header>
+        <main className="main">
+          {route.page === "home" ? <Home key={session.actor.handle} /> : <ProjectPage key={route.projectId + session.actor.handle} route={route} />}
+        </main>
+        {paletteOpen && <Palette onClose={() => setPaletteOpen(false)} projectId={route.page === "project" ? route.projectId : undefined} />}
+        {toasts}
+      </div>
+    </AppCtx.Provider>
+  );
+}
+
+function Palette({ onClose, projectId }: { onClose: () => void; projectId?: string }) {
+  const [q, setQ] = useState("");
+  const [res, setRes] = useState<any[]>([]);
+  const [i, setI] = useState(0);
+  const [scope, setScope] = useState(projectId ? "project" : "all");
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => ref.current?.focus(), []);
+  useEffect(() => {
+    if (!q.trim()) { setRes([]); return; }
+    const t = setTimeout(() => {
+      const p = scope === "project" && projectId ? `&project=${projectId}` : "";
+      api.get<{ results: any[] }>(`/api/search?q=${encodeURIComponent(q)}${p}`).then((r) => { setRes(r.results); setI(0); }).catch(() => setRes([]));
+    }, 120);
+    return () => clearTimeout(t);
+  }, [q, scope, projectId]);
+  const open = (r: any) => {
+    const view = r.type_key === "db_column" || r.type_key === "db_table" ? "map" : "map";
+    navigate(href(r.project_id, view, { sel: r.id }));
+    onClose();
+  };
+  return (
+    <div className="palette-backdrop" onMouseDown={onClose}>
+      <div className="palette" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label="Search">
+        <div className="palette-input">
+          <input ref={ref} value={q} placeholder="Search by title, stable ID (REQ-001) or schema object (source_revision)"
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") onClose();
+              if (e.key === "ArrowDown") { e.preventDefault(); setI((x) => Math.min(x + 1, res.length - 1)); }
+              if (e.key === "ArrowUp") { e.preventDefault(); setI((x) => Math.max(x - 1, 0)); }
+              if (e.key === "Enter" && res[i]) open(res[i]);
+            }} />
+          {projectId && (
+            <select value={scope} onChange={(e) => setScope(e.target.value)} aria-label="Scope">
+              <option value="project">This project</option><option value="all">All my workspaces</option>
+            </select>
+          )}
+        </div>
+        <div className="palette-results">
+          {q && !res.length && <div className="muted pad">No matches in workspaces you can access.</div>}
+          {res.map((r, n) => (
+            <button key={r.id} className={`palette-row ${n === i ? "active" : ""}`} onMouseEnter={() => setI(n)} onClick={() => open(r)}>
+              <TypeTag type={r.type_key} compact /> <Id>{r.stable_id}</Id> <span className="grow">{r.title}</span>
+              {r.logical_id && <code className="muted small">{r.logical_id.split("/").pop()}</code>}
+              <span className="muted small">{r.project_key}</span>
+            </button>
+          ))}
+        </div>
+        <div className="palette-foot muted small"><Kbd>↑</Kbd><Kbd>↓</Kbd> move · <Kbd>↵</Kbd> open · <Kbd>esc</Kbd> close</div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,1140 @@
+{
+  "$schema": "explorer.approved-spec/v1",
+  "baseline": {
+    "approved_at": "2026-12-20T16:19:53Z",
+    "approved_by": "ramon",
+    "id": "5d782a8c-c660-457f-8519-ef3f03bdcd86",
+    "label": "v1",
+    "omitted_private": 0,
+    "reason": "First complete scope for the receiving agent",
+    "supersedes": null,
+    "version": 1
+  },
+  "business_rules": [],
+  "constraints": [
+    {
+      "source": "FEAT-001",
+      "text": "Works with Ollama stopped and no paid credentials (degrades to a clear 'unavailable' state)"
+    },
+    {
+      "source": "FEAT-001",
+      "text": "Private workspaces never leak into another workspace's context"
+    }
+  ],
+  "data_definitions": [
+    {
+      "description": "Illustrative table for proposals. PROPOSED; lives in the disposable sandbox, not in Composer.",
+      "design_state": "proposed",
+      "id": "TBL-001",
+      "illustrative": true,
+      "kind": "table",
+      "logical_id": "pg:composer_sandbox/composer.research_proposals",
+      "needed_by": [],
+      "revision": 1,
+      "status": "draft",
+      "title": "research_proposals (proposed)"
+    },
+    {
+      "data_type": "uuid",
+      "design_state": "proposed",
+      "id": "COL-001",
+      "illustrative": true,
+      "kind": "column",
+      "logical_id": "pg:composer_sandbox/composer.research_proposals.id",
+      "needed_by": [],
+      "nullable": false,
+      "revision": 1,
+      "status": "draft",
+      "table": "TBL-001",
+      "title": "research_proposals.id"
+    },
+    {
+      "data_type": "text",
+      "design_state": "proposed",
+      "id": "COL-002",
+      "illustrative": true,
+      "kind": "column",
+      "logical_id": "pg:composer_sandbox/composer.research_proposals.request_id",
+      "needed_by": [
+        "REQ-005"
+      ],
+      "nullable": false,
+      "revision": 1,
+      "status": "draft",
+      "table": "TBL-001",
+      "title": "research_proposals.request_id"
+    },
+    {
+      "data_type": "integer",
+      "design_state": "proposed",
+      "id": "COL-003",
+      "illustrative": true,
+      "kind": "column",
+      "logical_id": "pg:composer_sandbox/composer.research_proposals.source_revision",
+      "needed_by": [
+        "REQ-001"
+      ],
+      "nullable": false,
+      "revision": 1,
+      "status": "draft",
+      "table": "TBL-001",
+      "title": "research_proposals.source_revision"
+    },
+    {
+      "data_type": "uuid",
+      "design_state": "proposed",
+      "id": "COL-004",
+      "illustrative": true,
+      "kind": "column",
+      "logical_id": "pg:composer_sandbox/composer.research_proposals.manuscript_id",
+      "needed_by": [],
+      "nullable": false,
+      "revision": 1,
+      "status": "draft",
+      "table": "TBL-001",
+      "title": "research_proposals.manuscript_id"
+    },
+    {
+      "data_type": "text",
+      "design_state": "proposed",
+      "id": "COL-005",
+      "illustrative": true,
+      "kind": "column",
+      "logical_id": "pg:composer_sandbox/composer.research_proposals.status",
+      "needed_by": [
+        "REQ-004"
+      ],
+      "nullable": false,
+      "revision": 1,
+      "status": "draft",
+      "table": "TBL-001",
+      "title": "research_proposals.status"
+    },
+    {
+      "data_type": "jsonb",
+      "design_state": "proposed",
+      "id": "COL-006",
+      "illustrative": true,
+      "kind": "column",
+      "logical_id": "pg:composer_sandbox/composer.research_proposals.payload",
+      "needed_by": [],
+      "nullable": true,
+      "revision": 1,
+      "status": "draft",
+      "table": "TBL-001",
+      "title": "research_proposals.payload"
+    },
+    {
+      "data_type": "text",
+      "design_state": "proposed",
+      "id": "COL-007",
+      "illustrative": true,
+      "kind": "column",
+      "logical_id": "pg:composer_sandbox/composer.research_proposals.passage",
+      "needed_by": [
+        "REQ-001"
+      ],
+      "nullable": false,
+      "revision": 1,
+      "status": "draft",
+      "table": "TBL-001",
+      "title": "research_proposals.passage"
+    }
+  ],
+  "decisions": [
+    {
+      "chosen": "",
+      "consequences": "",
+      "id": "DEC-001",
+      "options": [
+        "Local Qwen through Ollama only",
+        "Local first, explicit per-workspace cloud escalation"
+      ],
+      "question": "Run the research skill on a local Qwen model first, or allow cloud escalation from day one?",
+      "revision": 1,
+      "settles": [],
+      "status": "open",
+      "title": "Where does the research skill run first?"
+    },
+    {
+      "chosen": "A separate research_proposals table keyed by request ID; the manuscript is never written.",
+      "consequences": "Manuscript history stays clean; proposals need their own lifecycle.",
+      "id": "DEC-002",
+      "options": [
+        "Inside the manuscript",
+        "In a separate proposals table"
+      ],
+      "question": "Where do proposals live?",
+      "revision": 1,
+      "settles": [
+        "REQ-001"
+      ],
+      "status": "resolved",
+      "title": "Store proposals apart from manuscripts"
+    }
+  ],
+  "expected_tests": [
+    {
+      "criterion": "AC-001",
+      "requirement": "REQ-001",
+      "test": "TEST-001"
+    },
+    {
+      "criterion": "AC-002",
+      "requirement": "REQ-002",
+      "test": "TEST-002"
+    },
+    {
+      "criterion": "AC-003",
+      "requirement": "REQ-003",
+      "test": "TEST-003"
+    },
+    {
+      "criterion": "AC-004",
+      "requirement": "REQ-004",
+      "test": "TEST-004"
+    },
+    {
+      "criterion": "AC-005",
+      "requirement": "REQ-005",
+      "test": "TEST-005"
+    }
+  ],
+  "feature": {
+    "actor": "Researcher writing in Composer",
+    "current_process": "Manual copy into a chat (PRC-001).",
+    "exclusions": [
+      "Publishing anything (Convergency handoff stays separate)",
+      "Writing citations the model cannot support",
+      "Editing the manuscript automatically",
+      "iPad sketch import"
+    ],
+    "id": "FEAT-001",
+    "outcome": "From a selected passage, the researcher reviews a structured research proposal while the manuscript stays untouched.",
+    "problem": "Turning a passage into research means copying it out of Composer and rebuilding context by hand, which loses the link to the source revision and mixes private material across workspaces.",
+    "revision": 1,
+    "scope": [
+      "Selection action in Composer",
+      "Authorised context retrieval for one workspace",
+      "n8n workflow calling a versioned research skill with a configurable model",
+      "Validation of the proposal before anyone sees it",
+      "Author review: accept or reject"
+    ],
+    "source_refs": [
+      {
+        "external_id": "cortex",
+        "system": "github",
+        "url": "https://github.com/eindbaas-ops/cortex",
+        "version": "41d92fa",
+        "workspace": "eindbaas-ops"
+      }
+    ],
+    "status": "draft",
+    "title": "Develop into research"
+  },
+  "generator": "ontology-explorer/0.1",
+  "interfaces": [
+    {
+      "design_state": "proposed",
+      "id": "SVC-001",
+      "implements": [
+        "REQ-001"
+      ],
+      "interface": "POST /api/research-requests (proposed)",
+      "kind": "service",
+      "output_contract": "",
+      "owning_system": "Composer (web/composer)",
+      "passes_to": [
+        "SVC-002"
+      ],
+      "reads": [],
+      "responsibility": "Captures the passage, range, manuscript ID and revision; issues a request ID.",
+      "revision": 1,
+      "status": "draft",
+      "title": "Composer selection action",
+      "version": "",
+      "writes": []
+    },
+    {
+      "design_state": "proposed",
+      "id": "SVC-002",
+      "implements": [
+        "REQ-002"
+      ],
+      "interface": "GET /api/workspaces/{id}/context (proposed)",
+      "kind": "service",
+      "output_contract": "",
+      "owning_system": "CortexServer",
+      "passes_to": [
+        "SVC-003"
+      ],
+      "reads": [],
+      "responsibility": "Fetches context for the requesting workspace only.",
+      "revision": 1,
+      "status": "draft",
+      "title": "Authorised context retrieval",
+      "version": "",
+      "writes": []
+    },
+    {
+      "design_state": "proposed",
+      "id": "SVC-003",
+      "implements": [
+        "REQ-005"
+      ],
+      "interface": "Webhook research.develop/v1 (proposed)",
+      "kind": "service",
+      "output_contract": "",
+      "owning_system": "n8n",
+      "passes_to": [
+        "SKL-001"
+      ],
+      "reads": [
+        "COL-003"
+      ],
+      "responsibility": "Orchestrates retrieval, skill call and validation; idempotent by request ID.",
+      "revision": 1,
+      "status": "draft",
+      "title": "n8n research workflow",
+      "version": "",
+      "writes": [
+        "TBL-001"
+      ]
+    },
+    {
+      "design_state": "proposed",
+      "id": "SVC-004",
+      "implements": [
+        "REQ-003"
+      ],
+      "interface": "Deterministic Python or JSON Schema check",
+      "kind": "service",
+      "output_contract": "",
+      "owning_system": "n8n / CortexServer",
+      "passes_to": [
+        "SVC-005"
+      ],
+      "reads": [],
+      "responsibility": "Validates model output against research_proposal/v1; rejects malformed output.",
+      "revision": 1,
+      "status": "draft",
+      "title": "Proposal validator",
+      "version": "",
+      "writes": []
+    },
+    {
+      "design_state": "proposed",
+      "id": "SVC-005",
+      "implements": [
+        "REQ-001",
+        "REQ-004"
+      ],
+      "interface": "Review panel in Composer (proposed)",
+      "kind": "service",
+      "output_contract": "",
+      "owning_system": "Composer",
+      "passes_to": [],
+      "reads": [
+        "COL-003"
+      ],
+      "responsibility": "Shows pending proposals with stale-source warnings; accept or reject.",
+      "revision": 1,
+      "status": "draft",
+      "title": "Author review queue",
+      "version": "",
+      "writes": [
+        "COL-005"
+      ]
+    },
+    {
+      "design_state": "proposed",
+      "id": "SKL-001",
+      "implements": [
+        "FEAT-001"
+      ],
+      "interface": "",
+      "kind": "skill",
+      "output_contract": "research_proposal/v1 JSON",
+      "owning_system": "",
+      "passes_to": [
+        "MDL-001"
+      ],
+      "reads": [],
+      "responsibility": "passage, context excerpts, workspace ID",
+      "revision": 1,
+      "status": "draft",
+      "title": "Research proposal skill",
+      "version": "1.0.0 (proposed)",
+      "writes": []
+    },
+    {
+      "design_state": "proposed",
+      "id": "MDL-001",
+      "implements": [],
+      "interface": "",
+      "kind": "model",
+      "output_contract": "",
+      "owning_system": "",
+      "passes_to": [
+        "SVC-004"
+      ],
+      "reads": [],
+      "responsibility": "Per-task routing; benchmark before choosing a size",
+      "revision": 1,
+      "status": "draft",
+      "title": "Configurable research model",
+      "version": "",
+      "writes": []
+    }
+  ],
+  "links": [
+    {
+      "confidence": "confirmed",
+      "source": "AC-001",
+      "target": "REQ-001",
+      "type": "demonstrates"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "AC-002",
+      "target": "REQ-002",
+      "type": "demonstrates"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "AC-003",
+      "target": "REQ-003",
+      "type": "demonstrates"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "AC-004",
+      "target": "REQ-004",
+      "type": "demonstrates"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "AC-005",
+      "target": "REQ-005",
+      "type": "demonstrates"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "DEC-001",
+      "target": "FEAT-001",
+      "type": "part_of"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "DEC-002",
+      "target": "FEAT-001",
+      "type": "part_of"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "DEC-002",
+      "target": "REQ-001",
+      "type": "satisfies"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "FEAT-001",
+      "target": "PRC-001",
+      "type": "affects"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "FEAT-001",
+      "target": "OBJ-001",
+      "type": "derives_from"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "FEAT-001",
+      "target": "STK-001",
+      "type": "requested_by"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "MDL-001",
+      "target": "SVC-004",
+      "type": "flows_to"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-001",
+      "target": "STORY-001",
+      "type": "derives_from"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-001",
+      "target": "COL-003",
+      "type": "needs_data"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-001",
+      "target": "COL-007",
+      "type": "needs_data"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-001",
+      "target": "FEAT-001",
+      "type": "part_of"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-002",
+      "target": "STORY-001",
+      "type": "derives_from"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-002",
+      "target": "FEAT-001",
+      "type": "part_of"
+    },
+    {
+      "confidence": "inferred",
+      "source": "REQ-003",
+      "target": "REQ-005",
+      "type": "depends_on"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-003",
+      "target": "STORY-001",
+      "type": "derives_from"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-003",
+      "target": "FEAT-001",
+      "type": "part_of"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-004",
+      "target": "STORY-001",
+      "type": "derives_from"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-004",
+      "target": "COL-005",
+      "type": "needs_data"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-004",
+      "target": "FEAT-001",
+      "type": "part_of"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-005",
+      "target": "STORY-001",
+      "type": "derives_from"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-005",
+      "target": "COL-002",
+      "type": "needs_data"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "REQ-005",
+      "target": "FEAT-001",
+      "type": "part_of"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "RQ-001",
+      "target": "FEAT-001",
+      "type": "informs"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SKL-001",
+      "target": "MDL-001",
+      "type": "flows_to"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SKL-001",
+      "target": "FEAT-001",
+      "type": "implements"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "STORY-001",
+      "target": "FEAT-001",
+      "type": "part_of"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "STORY-001",
+      "target": "STK-001",
+      "type": "requested_by"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SVC-001",
+      "target": "SVC-002",
+      "type": "flows_to"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SVC-001",
+      "target": "REQ-001",
+      "type": "implements"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SVC-002",
+      "target": "SVC-003",
+      "type": "flows_to"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SVC-002",
+      "target": "REQ-002",
+      "type": "implements"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SVC-003",
+      "target": "SKL-001",
+      "type": "flows_to"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SVC-003",
+      "target": "REQ-005",
+      "type": "implements"
+    },
+    {
+      "confidence": "inferred",
+      "source": "SVC-003",
+      "target": "COL-003",
+      "type": "reads"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SVC-003",
+      "target": "TBL-001",
+      "type": "writes"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SVC-004",
+      "target": "SVC-005",
+      "type": "flows_to"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SVC-004",
+      "target": "REQ-003",
+      "type": "implements"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SVC-005",
+      "target": "REQ-001",
+      "type": "implements"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SVC-005",
+      "target": "REQ-004",
+      "type": "implements"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SVC-005",
+      "target": "COL-003",
+      "type": "reads"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "SVC-005",
+      "target": "COL-005",
+      "type": "writes"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "TBL-001",
+      "target": "COL-001",
+      "type": "has_column"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "TBL-001",
+      "target": "COL-002",
+      "type": "has_column"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "TBL-001",
+      "target": "COL-003",
+      "type": "has_column"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "TBL-001",
+      "target": "COL-004",
+      "type": "has_column"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "TBL-001",
+      "target": "COL-005",
+      "type": "has_column"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "TBL-001",
+      "target": "COL-006",
+      "type": "has_column"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "TBL-001",
+      "target": "COL-007",
+      "type": "has_column"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "TEST-001",
+      "target": "AC-001",
+      "type": "verifies"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "TEST-002",
+      "target": "AC-002",
+      "type": "verifies"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "TEST-003",
+      "target": "AC-003",
+      "type": "verifies"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "TEST-004",
+      "target": "AC-004",
+      "type": "verifies"
+    },
+    {
+      "confidence": "confirmed",
+      "source": "TEST-005",
+      "target": "AC-005",
+      "type": "verifies"
+    }
+  ],
+  "omissions": [
+    "Publishing anything (Convergency handoff stays separate)",
+    "Writing citations the model cannot support",
+    "Editing the manuscript automatically",
+    "iPad sketch import"
+  ],
+  "permitted_scope": {
+    "authority": "This is an approved design, not authority to execute. Engineering work is requested through the AUTARCH GitHub engineering queue and follows the Paperclip lifecycle and its human gates.",
+    "excluded": [
+      "Publishing anything (Convergency handoff stays separate)",
+      "Writing citations the model cannot support",
+      "Editing the manuscript automatically",
+      "iPad sketch import"
+    ],
+    "in_scope": [
+      "Selection action in Composer",
+      "Authorised context retrieval for one workspace",
+      "n8n workflow calling a versioned research skill with a configurable model",
+      "Validation of the proposal before anyone sees it",
+      "Author review: accept or reject"
+    ]
+  },
+  "processes": [
+    {
+      "affected_by": [
+        "FEAT-001"
+      ],
+      "id": "PRC-001",
+      "revision": 1,
+      "status": "draft",
+      "steps": [
+        "Copy the passage out of the manuscript",
+        "Paste it into a chat with hand-picked context",
+        "Read the answer and copy useful parts back",
+        "Lose track of which revision the answer was about"
+      ],
+      "title": "Today: copy a passage into a chat and rebuild context by hand"
+    }
+  ],
+  "project": {
+    "key": "CMP",
+    "name": "Composer / Develop into research",
+    "workspace": "example-cortex"
+  },
+  "requirements": [
+    {
+      "acceptance_criteria": [
+        {
+          "expected_tests": [
+            "TEST-001"
+          ],
+          "given": "a selection made at revision 7",
+          "id": "AC-001",
+          "revision": 1,
+          "status": "draft",
+          "then": "the manuscript stays unchanged and the reviewer sees a stale-source warning",
+          "title": "REQ-001 acceptance example",
+          "when": "a proposal returns after revision 8 exists"
+        }
+      ],
+      "data": [
+        "COL-003",
+        "COL-007"
+      ],
+      "decisions": [
+        "DEC-002"
+      ],
+      "depends_on": [],
+      "derives_from": [
+        "STORY-001"
+      ],
+      "id": "REQ-001",
+      "implemented_by": [
+        "SVC-001",
+        "SVC-005"
+      ],
+      "kind": "functional",
+      "priority": "must",
+      "rationale": "",
+      "requested_by": [],
+      "revision": 1,
+      "statement": "The proposal stores the selected passage and the manuscript revision it came from; the manuscript is never modified by the workflow.",
+      "status": "draft",
+      "title": "Preserve the selected passage and source revision",
+      "verified_by": []
+    },
+    {
+      "acceptance_criteria": [
+        {
+          "expected_tests": [
+            "TEST-002"
+          ],
+          "given": "two isolated workspaces",
+          "id": "AC-002",
+          "revision": 1,
+          "status": "draft",
+          "then": "the request contains zero records, titles or excerpts from the other",
+          "title": "REQ-002 acceptance example",
+          "when": "a request is made from one of them"
+        }
+      ],
+      "data": [],
+      "decisions": [],
+      "depends_on": [],
+      "derives_from": [
+        "STORY-001"
+      ],
+      "id": "REQ-002",
+      "implemented_by": [
+        "SVC-002"
+      ],
+      "kind": "functional",
+      "priority": "must",
+      "rationale": "",
+      "requested_by": [],
+      "revision": 1,
+      "statement": "Context retrieval only includes records from the workspace that made the request.",
+      "status": "draft",
+      "title": "Restrict context to authorised sources",
+      "verified_by": []
+    },
+    {
+      "acceptance_criteria": [
+        {
+          "expected_tests": [
+            "TEST-003"
+          ],
+          "given": "the model returns a malformed response",
+          "id": "AC-003",
+          "revision": 1,
+          "status": "draft",
+          "then": "a visible error appears and no accepted records are created",
+          "title": "REQ-003 acceptance example",
+          "when": "the workflow validates it"
+        }
+      ],
+      "data": [],
+      "decisions": [],
+      "depends_on": [
+        "REQ-005"
+      ],
+      "derives_from": [
+        "STORY-001"
+      ],
+      "id": "REQ-003",
+      "implemented_by": [
+        "SVC-004"
+      ],
+      "kind": "functional",
+      "priority": "must",
+      "rationale": "",
+      "requested_by": [],
+      "revision": 1,
+      "statement": "Model output is validated against the proposal schema before it is shown or stored.",
+      "status": "draft",
+      "title": "Validate the proposed research output",
+      "verified_by": []
+    },
+    {
+      "acceptance_criteria": [
+        {
+          "expected_tests": [
+            "TEST-004"
+          ],
+          "given": "a validated proposal",
+          "id": "AC-004",
+          "revision": 1,
+          "status": "draft",
+          "then": "it remains pending, or the original is preserved and nothing is published",
+          "title": "REQ-004 acceptance example",
+          "when": "the author has not reviewed it, or rejects it"
+        }
+      ],
+      "data": [
+        "COL-005"
+      ],
+      "decisions": [],
+      "depends_on": [],
+      "derives_from": [
+        "STORY-001"
+      ],
+      "id": "REQ-004",
+      "implemented_by": [
+        "SVC-005"
+      ],
+      "kind": "functional",
+      "priority": "must",
+      "rationale": "",
+      "requested_by": [],
+      "revision": 1,
+      "statement": "A proposal stays pending until its author reviews it; rejection discards it without side effects.",
+      "status": "draft",
+      "title": "Require author review",
+      "verified_by": []
+    },
+    {
+      "acceptance_criteria": [
+        {
+          "expected_tests": [
+            "TEST-005"
+          ],
+          "given": "a job that timed out",
+          "id": "AC-005",
+          "revision": 1,
+          "status": "draft",
+          "then": "there is one logical proposal with the same request ID",
+          "title": "REQ-005 acceptance example",
+          "when": "the same job is retried"
+        }
+      ],
+      "data": [
+        "COL-002"
+      ],
+      "decisions": [],
+      "depends_on": [],
+      "derives_from": [
+        "STORY-001"
+      ],
+      "id": "REQ-005",
+      "implemented_by": [
+        "SVC-003"
+      ],
+      "kind": "functional",
+      "priority": "must",
+      "rationale": "",
+      "requested_by": [],
+      "revision": 1,
+      "statement": "Requests are idempotent by request ID so retries never duplicate proposals.",
+      "status": "draft",
+      "title": "Recover from a lost connection",
+      "verified_by": []
+    }
+  ],
+  "research": [
+    {
+      "assumptions": [
+        "Model-provided expertise is cheap enough to change the cost of advice",
+        "Firms can judge the quality of advice they receive"
+      ],
+      "citations": [],
+      "competing_explanations": [
+        "Transaction costs of coordination and monitoring remain decisive",
+        "Firms buy accountability and liability transfer, not knowledge",
+        "Integration and change management costs dominate the purchase"
+      ],
+      "evidence_gaps": [
+        "No data yet on consultancy spend after model adoption",
+        "No measure of how firms price accountability"
+      ],
+      "framing": "When access to expertise becomes inexpensive, which costs still determine whether a firm makes or buys a service?",
+      "id": "RQ-001",
+      "illustrative": true,
+      "outline": [
+        "Question and scope",
+        "Transaction-cost baseline",
+        "What cheap expertise changes",
+        "Costs that remain",
+        "Evidence needed"
+      ],
+      "passage": "[Illustrative passage] When a firm can ask a capable model for expert advice at almost no cost, the old reason to hire a consultancy weakens. Yet firms still buy. Perhaps what they buy was never only expertise: it was accountability, coordination and someone to absorb blame.",
+      "revision": 1,
+      "source_refs": [
+        {
+          "external_id": "manuscript-example#0-260",
+          "system": "composer",
+          "url": "",
+          "version": "7",
+          "workspace": "example"
+        }
+      ],
+      "status": "draft",
+      "title": "Which costs still decide make-or-buy when expertise is cheap?"
+    }
+  ],
+  "stakeholders": [
+    {
+      "id": "STK-001",
+      "interest": "Keep original words; get a usable research proposal quickly.",
+      "revision": 1,
+      "role": "Writes in Composer, reviews proposals",
+      "status": "draft",
+      "title": "Researcher (author)"
+    }
+  ],
+  "stories": [
+    {
+      "alternatives": [
+        "The manuscript changed while the proposal was prepared: show a stale-source warning",
+        "The author rejects the proposal: nothing is stored as accepted"
+      ],
+      "as_a": "a researcher",
+      "failures": [
+        "The model returns malformed output: show an error, create no accepted records",
+        "The connection drops: retrying with the same request ID yields one proposal",
+        "Ollama is stopped: report that the research route is unavailable"
+      ],
+      "i_want": "to select a passage in Composer and choose “Develop into research”",
+      "id": "STORY-001",
+      "main_path": [
+        "Select a passage in a manuscript",
+        "Choose “Develop into research”",
+        "Composer sends the passage, manuscript ID and revision with a new request ID",
+        "Context is retrieved from this workspace only",
+        "The research skill drafts a proposal",
+        "The proposal is validated",
+        "The author reviews and accepts or rejects it"
+      ],
+      "requested_by": [
+        "STK-001"
+      ],
+      "revision": 1,
+      "so_that": "I can review a research proposal while preserving my original words",
+      "status": "draft",
+      "title": "Develop a passage into research"
+    }
+  ],
+  "target": {
+    "base_revision": null,
+    "base_revision_unverified": "41d92fa",
+    "repository": "eindbaas-ops/cortex"
+  },
+  "tests": [
+    {
+      "expected": "the manuscript stays unchanged and the reviewer sees a stale-source warning",
+      "id": "TEST-001",
+      "kind": "integration",
+      "location": "Composer repository (to be written by the receiving agent): develop_into_research/test_req_001",
+      "revision": 1,
+      "status": "draft",
+      "title": "REQ-001: preserve the selected passage and source revision",
+      "verifies": [
+        "AC-001"
+      ]
+    },
+    {
+      "expected": "the request contains zero records, titles or excerpts from the other",
+      "id": "TEST-002",
+      "kind": "integration",
+      "location": "Composer repository (to be written by the receiving agent): develop_into_research/test_req_002",
+      "revision": 1,
+      "status": "draft",
+      "title": "REQ-002: restrict context to authorised sources",
+      "verifies": [
+        "AC-002"
+      ]
+    },
+    {
+      "expected": "a visible error appears and no accepted records are created",
+      "id": "TEST-003",
+      "kind": "integration",
+      "location": "Composer repository (to be written by the receiving agent): develop_into_research/test_req_003",
+      "revision": 1,
+      "status": "draft",
+      "title": "REQ-003: validate the proposed research output",
+      "verifies": [
+        "AC-003"
+      ]
+    },
+    {
+      "expected": "it remains pending, or the original is preserved and nothing is published",
+      "id": "TEST-004",
+      "kind": "integration",
+      "location": "Composer repository (to be written by the receiving agent): develop_into_research/test_req_004",
+      "revision": 1,
+      "status": "draft",
+      "title": "REQ-004: require author review",
+      "verifies": [
+        "AC-004"
+      ]
+    },
+    {
+      "expected": "there is one logical proposal with the same request ID",
+      "id": "TEST-005",
+      "kind": "integration",
+      "location": "Composer repository (to be written by the receiving agent): develop_into_research/test_req_005",
+      "revision": 1,
+      "status": "draft",
+      "title": "REQ-005: recover from a lost connection",
+      "verifies": [
+        "AC-005"
+      ]
+    }
+  ],
+  "unresolved_questions": [
+    {
+      "kind": "decision",
+      "object": "DEC-001",
+      "question": "Run the research skill on a local Qwen model first, or allow cloud escalation from day one?"
+    },
+    {
+      "kind": "open_question",
+      "object": "FEAT-001",
+      "question": "Who reviews proposals when the author is away?"
+    },
+    {
+      "kind": "open_question",
+      "object": "REQ-002",
+      "question": "Does 'authorised' include CORTEX records shared into the workspace, or only Composer's own?"
+    }
+  ]
+}

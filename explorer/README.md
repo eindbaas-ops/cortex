@@ -1,0 +1,57 @@
+# Ontology Explorer (provisional name)
+
+A local, private workspace for designing software and mapping a business: project maps, requirements,
+decisions, a schema catalogue and traceability, with immutable approved specifications that a coding
+agent can consume. First real project: **Composer / Develop into research** (seeded as a removable example).
+
+The product name is configurable: `EXPLORER_PRODUCT_NAME="…" scripts/explorer start`.
+
+This directory is self-contained. It does not touch the Swift CORTEX app, its SQLite database or its build.
+
+## Run it
+
+Requirements: PostgreSQL 16+ server binaries (macOS: `brew install postgresql@16`), Python 3.11+, Node 20+.
+
+```bash
+cd explorer
+scripts/explorer setup      # venv + Python deps, npm install, build the UI (once)
+scripts/explorer start      # disposable PostgreSQL on 127.0.0.1:54329, migrations, seed, API+UI
+open http://127.0.0.1:8765
+scripts/explorer test       # 30 backend tests against a separate throwaway database (explorer_test)
+scripts/explorer stop       # stops the API and PostgreSQL
+scripts/explorer status
+```
+
+Everything binds to `127.0.0.1`. Data lives in `explorer/.data/` (git-ignored): the PostgreSQL cluster,
+logs, backups and a SQLite fixture. Nothing private or secret is committed.
+
+| Command | What it does |
+|---|---|
+| `scripts/explorer migrate` | Apply Alembic migrations (`backend/migrations/versions/`) |
+| `scripts/explorer backup [file]` | `pg_dump -Fc` of the Explorer database (default `.data/backups/`) |
+| `scripts/explorer restore <file>` | Stop the API, recreate the database from a dump; then `start` |
+| `scripts/explorer reset` | Stop everything and delete `.data/` (all local Explorer data) |
+| `python -m ontology_explorer.seed --remove-example` | Remove the example workspace (also a button on Home) |
+
+Ports: `EXPLORER_PORT` (default 8765), `EXPLORER_PG_PORT` (default 54329). For UI development,
+`cd frontend && npm run dev` serves on 5173 and proxies `/api` to 8765.
+
+## Using it
+
+- **Home**: spaces (Research, Ventures, Clients, Personal), project tiles with a miniature of the real map,
+  last change and next decision, quick capture, **Resume**.
+- **Project** (`1`–`5`): Project map, Requirements, Data model, Traceability, Review. Left: navigation,
+  purpose, saved views, changes since your last visit. Right: inspector. `[` and `]` collapse the panels.
+- **Map**: `N` add, drag between handles to connect (only permitted relationships are offered), `F` fit,
+  `.` focus on neighbours, expand by relationship type, **Tidy unplaced** (never moves a node you placed),
+  `⌘Z` undo, **Save view**. Click an edge to see its direction, meaning, evidence and status.
+- **Inspector**: definition fields, acceptance criteria, links, sources, evidence, baselines, history with
+  field diffs, and **What would a change here affect?** `⌘S` saves. Edit conflicts show both options.
+- **Review › Approvals**: readiness checks, approve with a reason, export Markdown/JSON, diff against the
+  draft, GitHub engineering request preview, evidence import.
+- `⌘K` searches titles, stable IDs and schema objects across workspaces you belong to.
+- Deep links: `#/p/<project>/<view>?sel=<object>` or `?link=<link>`.
+- **Acting as** (top right) switches the local user; the server enforces workspace membership.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md),
+[docs/VERIFICATION.md](docs/VERIFICATION.md) and [docs/EXTENSIONS.md](docs/EXTENSIONS.md).

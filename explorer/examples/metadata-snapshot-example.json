@@ -1,0 +1,40 @@
+{
+  "origin": "imported",
+  "taken_at": "2026-12-20T12:00:00Z",
+  "coverage": {
+    "all": "hand-written example; unverified"
+  },
+  "content": {
+    "engine": "postgresql",
+    "schemas": [
+      {
+        "name": "composer",
+        "tables": [
+          {
+            "name": "research_proposals",
+            "columns": [
+              {
+                "name": "id",
+                "type": "uuid",
+                "nullable": false
+              },
+              {
+                "name": "request_id",
+                "type": "text",
+                "nullable": false
+              },
+              {
+                "name": "source_revision",
+                "type": "integer",
+                "nullable": false
+              }
+            ],
+            "primary_key": [
+              "id"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

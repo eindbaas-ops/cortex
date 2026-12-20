@@ -1,0 +1,76 @@
+{
+  "$schema": "explorer.evidence/v1",
+  "baseline_id": "5d782a8c-c660-457f-8519-ef3f03bdcd86",
+  "repository": "eindbaas-ops/cortex",
+  "commit": "0000000",
+  "review_status": "unreviewed",
+  "simulated": true,
+  "source_label": "Example evidence (simulated)",
+  "results": [
+    {
+      "criterion_id": "AC-001",
+      "requirement_id": "REQ-001",
+      "outcome": "passed",
+      "tests": [
+        {
+          "name": "TEST-001 (simulated)",
+          "outcome": "passed",
+          "test_id": "TEST-001"
+        }
+      ],
+      "limitations": "SIMULATED: no test was run. Format example only."
+    },
+    {
+      "criterion_id": "AC-002",
+      "requirement_id": "REQ-002",
+      "outcome": "passed",
+      "tests": [
+        {
+          "name": "TEST-002 (simulated)",
+          "outcome": "passed",
+          "test_id": "TEST-002"
+        }
+      ],
+      "limitations": "SIMULATED: no test was run. Format example only."
+    },
+    {
+      "criterion_id": "AC-003",
+      "requirement_id": "REQ-003",
+      "outcome": "passed",
+      "tests": [
+        {
+          "name": "TEST-003 (simulated)",
+          "outcome": "passed",
+          "test_id": "TEST-003"
+        }
+      ],
+      "limitations": "SIMULATED: no test was run. Format example only."
+    },
+    {
+      "criterion_id": "AC-004",
+      "requirement_id": "REQ-004",
+      "outcome": "passed",
+      "tests": [
+        {
+          "name": "TEST-004 (simulated)",
+          "outcome": "passed",
+          "test_id": "TEST-004"
+        }
+      ],
+      "limitations": "SIMULATED: no test was run. Format example only."
+    },
+    {
+      "criterion_id": "AC-005",
+      "requirement_id": "REQ-005",
+      "outcome": "passed",
+      "tests": [
+        {
+          "name": "TEST-005 (simulated)",
+          "outcome": "passed",
+          "test_id": "TEST-005"
+        }
+      ],
+      "limitations": "SIMULATED: no test was run. Format example only."
+    }
+  ]
+}
