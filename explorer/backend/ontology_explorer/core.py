@@ -82,6 +82,35 @@ def hidden_ids(conn: Connection, actor: dict, workspace_id) -> set:
                                   w=workspace_id, u=actor["id"])}
 
 
+def redact_refs(conn: Connection, actor: dict, workspace_id, objs: list[dict], key: str = "attributes") -> list[dict]:
+    """Replace mentions of restricted identifiers the actor may not read inside visible objects' attributes.
+
+    A visible artefact (a navigation tree, a note) may name a restricted record; the name alone is a disclosure.
+    Applied to read responses only, never to anything written back."""
+    hid = hidden_ids(conn, actor, workspace_id)
+    if not hid:
+        return objs
+    sids = [r["stable_id"] for r in rows(conn, "select stable_id from design_object where id = any(cast(:h as uuid[]))",
+                                         h=[str(h) for h in hid])]
+    if not sids:
+        return objs
+    import re as _re
+    pat = _re.compile(r"\b(" + "|".join(_re.escape(x) for x in sorted(sids, key=len, reverse=True)) + r")\b")
+
+    def walk(v):
+        if isinstance(v, str):
+            return pat.sub("[restricted]", v)
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        return v
+    for o in objs:
+        if isinstance(o.get(key), (dict, list, str)):
+            o[key] = walk(o[key])
+    return objs
+
+
 # ---------------------------------------------------------------- workspaces and projects
 
 def list_workspaces(conn: Connection, actor: dict) -> list[dict]:
@@ -326,6 +355,8 @@ def object_detail(conn: Connection, actor: dict, object_id) -> dict:
                                   e.simulated, e.source_label, e.imported_at, e.tests, e.limitations
                                   from evidence e join baseline b on b.id=e.baseline_id
                                   where e.criterion_id=:o order by e.imported_at desc""", o=o["id"])
+    redact_refs(conn, actor, o["workspace_id"], [o])
+    redact_refs(conn, actor, o["workspace_id"], o["revisions"])
     return o
 
 
@@ -485,6 +516,7 @@ def project_graph(conn: Connection, actor: dict, project_id, view_key: str = "ma
     links = [l for l in rows(conn, f"""select {LINK_COLS}, lt.label, lt.inverse_label from design_link l
                            join link_type lt on lt.key=l.type_key where l.project_id=:p and l.retired_at is null""", p=p["id"])
              if l["source_id"] in vis and l["target_id"] in vis]
+    redact_refs(conn, actor, p["workspace_id"], objs)
     return {"project": p, "objects": objs, "links": links, "cycles": dependency_cycles(conn, p["id"])}
 
 

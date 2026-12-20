@@ -636,6 +636,11 @@ def lib_import(pid: str, body: dict, handle: str = A):
                None, body.get("owner", ""), "", body.get("describes") or [], "Imported")
 
 
+@router.get("/api/projects/{pid}/trace-chain/{sid}")
+def trace_chain(pid: str, sid: str, handle: str = A):
+    return run(handle, library.trace_chain, pid, sid)
+
+
 # ---------------------------------------------------------------- agent API (read-only, approved content)
 
 @router.get("/api/agent/models")

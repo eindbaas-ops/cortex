@@ -54,6 +54,15 @@ def access_review(conn: Connection, actor: dict, project_id) -> dict:
             "note": "Local identities are simulated. This review is practice, not organisational sign-off."}
 
 
+def _without_queries(v):
+    """The question that was asked is echoed back in results; that echo is not a disclosure."""
+    if isinstance(v, dict):
+        return {k: _without_queries(x) for k, x in v.items() if k != "query"}
+    if isinstance(v, list):
+        return [_without_queries(x) for x in v]
+    return v
+
+
 def probe(conn: Connection, actor: dict, project_id) -> dict:
     from . import mcp, retrieval, sources as srcmod
     p = core.load_project(conn, actor, project_id)
@@ -76,7 +85,7 @@ def probe(conn: Connection, actor: dict, project_id) -> dict:
             needles = [o["stable_id"], str(o["id"])] + ([text[:40]] if len(text) >= 20 else [])
 
             def leaked(payload) -> bool:
-                s = json.dumps(payload, default=str)
+                s = json.dumps(_without_queries(payload), default=str)
                 return any(n and n in s for n in needles)
             per = {}
 

@@ -594,3 +594,75 @@ def agent_specs(conn, actor, project_id) -> list[dict]:
     return rows(conn, """select b.id, b.version_no, b.label, b.approved_at, b.content_sha256, f.stable_id as feature
                          from baseline b join design_object f on f.id=b.feature_id where b.project_id=:p
                          order by f.stable_id, b.version_no""", p=p["id"])
+
+
+# ---------------------------------------------------------------- end-to-end trace of one requirement
+
+def _norm_title(t: str) -> str:
+    import re
+    return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+
+
+def trace_chain(conn, actor, project_id, stable_id: str) -> dict:
+    """Follow one requirement to its source, data, test and approved specification, using existing links only.
+
+    Every step is a link between objects that already exist, so nothing is copied; a duplicate check lists other
+    objects in the project with the same normalised title, which would mean the trace was built on a copy."""
+    p = core.load_project(conn, actor, project_id)
+    req = core.find_by_stable_id(conn, actor, p["id"], stable_id)
+    if not req:
+        raise ApiError(404, "not_found", f"{stable_id} not found, or not permitted.")
+    vis = core.visible_sql("x")
+
+    def linked(direction: str, type_key: str, of_id) -> list[dict]:
+        me, other = ("source_id", "target_id") if direction == "out" else ("target_id", "source_id")
+        return rows(conn, f"""select x.id, x.stable_id, x.title, x.type_key, x.attributes from design_link l
+                              join design_object x on x.id = l.{other}
+                              where l.{me} = :o and l.type_key = :t and l.retired_at is null and x.retired_at is null and {vis}
+                              order by x.stable_id""", o=of_id, t=type_key, u=actor["id"])
+    sources = linked("out", "cites", req["id"])
+    columns = linked("out", "needs_data", req["id"])
+    tables = []
+    for c in columns:
+        tables += [t for t in linked("in", "has_column", c["id"]) if t["stable_id"] not in {x["stable_id"] for x in tables}]
+    criteria = linked("in", "demonstrates", req["id"])
+    tests = []
+    for c in criteria:
+        tests += linked("in", "verifies", c["id"])
+    implementers = linked("in", "implements", req["id"])
+    models = linked("in", "models", req["id"])
+    baselines = rows(conn, """select b.id, b.version_no, b.label, b.approved_at, b.content_sha256, f.stable_id as feature,
+                              bo.revision_no from baseline_object bo join baseline b on b.id = bo.baseline_id
+                              join design_object f on f.id = b.feature_id where bo.object_id = :o
+                              order by b.approved_at desc""", o=req["id"])
+    current = bool(baselines) and baselines[0]["revision_no"] == req["revision_no"]
+    chain_ids = [req["id"]] + [x["id"] for x in sources + columns + tables + criteria + tests]
+    dups = []
+    for o in rows(conn, f"""select o.id, o.stable_id, o.title, o.type_key from design_object o where o.id = any(cast(:i as uuid[]))""",
+                  i=[str(x) for x in chain_ids]):
+        same = rows(conn, f"""select x.stable_id, x.title from design_object x where x.project_id = :p and x.id <> :o
+                              and x.type_key = :t and x.retired_at is null and {vis}""", p=p["id"], o=o["id"], t=o["type_key"], u=actor["id"])
+        twins = [s["stable_id"] for s in same if _norm_title(s["title"]) == _norm_title(o["title"])]
+        if twins:
+            dups.append({"object": o["stable_id"], "same_title_as": twins})
+
+    def brief(xs):
+        return [{"id": str(x["id"]), "stable_id": x["stable_id"], "title": x["title"], "type": x["type_key"]} for x in xs]
+    checks = [
+        {"step": "source", "label": "Cites an approved source", "passed": any(s["attributes"].get("lifecycle") == "approved" for s in sources),
+         "detail": ", ".join(s["stable_id"] for s in sources) or "Link the requirement to the source it comes from (cites)."},
+        {"step": "data", "label": "Names the data it needs", "passed": bool(columns),
+         "detail": ", ".join(c["stable_id"] for c in columns) or "Link the schema column it depends on (needs)."},
+        {"step": "test", "label": "Has a test through an acceptance criterion", "passed": bool(tests),
+         "detail": ", ".join(t["stable_id"] for t in tests) or "Add a criterion that demonstrates it and a test that verifies that."},
+        {"step": "spec", "label": "Is in an approved specification at its current revision", "passed": current,
+         "detail": (f"{baselines[0]['feature']} {baselines[0]['label']} holds revision {baselines[0]['revision_no']}; "
+                    f"the requirement is at revision {req['revision_no']}.") if baselines else "Not in any approved baseline yet."},
+        {"step": "no_copies", "label": "Uses the existing objects, no copies", "passed": not dups,
+         "detail": "; ".join(f"{d['object']} has the same title as {', '.join(d['same_title_as'])}" for d in dups) or "No duplicates."},
+    ]
+    return {"requirement": brief([req])[0] | {"revision_no": req["revision_no"]}, "sources": brief(sources),
+            "columns": brief(columns), "tables": brief(tables), "criteria": brief(criteria), "tests": brief(tests),
+            "implemented_by": brief(implementers), "models": brief(models),
+            "baselines": [{k: (str(v) if k == "id" else v) for k, v in b.items()} for b in baselines],
+            "checks": checks, "passed": sum(c["passed"] for c in checks), "total": len(checks)}

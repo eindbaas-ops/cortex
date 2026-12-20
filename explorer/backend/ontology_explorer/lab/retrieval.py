@@ -9,7 +9,9 @@ Imported content is treated as data: passages are only matched and quoted, never
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import re
 import time
 from collections import Counter, defaultdict
 from datetime import date
@@ -410,11 +412,24 @@ def _redact_for(conn, actor, project_id, res):
     hidden = {str(h) for h in core.hidden_ids(conn, actor, p["workspace_id"])}
     if not hidden:
         return
+    sids = {r["stable_id"] for r in rows(conn, "select stable_id from design_object where id = any(cast(:h as uuid[]))",
+                                         h=list(hidden))}
+    blob = json.dumps(res, default=str)
+    touched = any(h in blob for h in hidden) or any(re.search(rf"\b{re.escape(x)}\b", blob) for x in sids)
+    if not touched:
+        return
     res["passages"] = [x for x in res.get("passages", []) if x["source_id"] not in hidden]
     res["also_matched_excluded"] = [x for x in res.get("also_matched_excluded", []) if x["source_id"] not in hidden]
+    res["near_misses"] = [x for x in res.get("near_misses", []) if x["source"] not in sids]
+    res["excluded"] = [x for x in res.get("excluded", []) if x["source"] not in sids]
     ans = res.get("answer") or {}
-    ans["citations"] = [c for c in ans.get("citations", []) if c["source_id"] not in hidden]
-    ans["facts"] = [f for f in ans.get("facts", []) if f["source_id"] not in hidden]
+    # The composed answer may quote or cite what this reader may not see: withhold it rather than edit it.
+    res["answer"] = {"status": "withheld", "reason": "redacted_for_reader",
+                     "text": "This saved run used records you are not allowed to read, so its answer is withheld. "
+                             "Run the question again to get an answer from your own sources.",
+                     "facts": [f for f in ans.get("facts", []) if f["source_id"] not in hidden],
+                     "citations": [c for c in ans.get("citations", []) if c["source_id"] not in hidden],
+                     "uncertainty": [], "conflicts": []}
     res["hidden"] = None
     res["redacted"] = True
 

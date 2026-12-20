@@ -101,10 +101,24 @@ def normalise(kind: str, r: dict) -> dict:
                 "doc_type": "FAQ", "deleted": bool(r.get("archived")),
                 "passages": [{"heading": h, "body": b, "lang": "en"} for h, b in r["blocks"]]}
     if kind == "webhook":
+        # untrusted input: copy only known fields, as plain strings with length limits
         for f in ("source_system", "external_id", "external_revision", "title", "passages"):
             if not r.get(f):
                 raise ValueError(f"missing {f}")
-        return r
+        if not isinstance(r["passages"], list) or not r["passages"] or len(r["passages"]) > 200:
+            raise ValueError("passages must be a list of 1 to 200 items")
+        ps = []
+        for x in r["passages"]:
+            if not isinstance(x, dict) or not isinstance(x.get("body"), str) or not x["body"].strip():
+                raise ValueError("each passage needs a text body")
+            ps.append({"heading": str(x.get("heading") or "")[:200], "body": x["body"][:20000],
+                       "lang": x.get("lang") if x.get("lang") in ("en", "nl") else "en"})
+        aud = r.get("audience")
+        return {"source_system": "webhook", "origin_system": str(r["source_system"])[:40], "external_id": str(r["external_id"])[:200],
+                "external_revision": str(r["external_revision"])[:60], "title": str(r["title"])[:300],
+                "updated_at": str(r.get("updated_at") or "")[:40], "audience": str(aud)[:80] if aud is not None else None,
+                "locator": str(r.get("locator") or "")[:500], "doc_type": str(r.get("doc_type") or "note")[:60],
+                "deleted": bool(r.get("deleted")), "passages": ps}
     raise ValueError(f"unknown connector kind {kind}")
 
 
@@ -150,6 +164,24 @@ def _records(c: dict) -> list[dict]:
     return recs
 
 
+def _near_version(conn, project_id, passages: list[dict], rid) -> str | None:
+    from .text import tokens
+    if not passages:
+        return None
+    olds = rows(conn, f"""select o.id, o.stable_id from design_object o where o.project_id=:p and o.type_key='source'
+                          and o.retired_at is null and coalesce(o.attributes->>'ingestion_run','') <> :r
+                          order by o.stable_id""", p=project_id, r=str(rid))
+    for o in olds:
+        for ps in srcmod.passages(conn, o["id"]):
+            for new in passages:
+                if (new.get("heading") or "").strip().lower() != (ps["heading"] or "").strip().lower() or not ps["heading"]:
+                    continue
+                a, b = set(tokens(new["body"])), set(tokens(ps["body"]))
+                if a and b and new["body"] != ps["body"] and len(a & b) / len(a | b) >= 0.5:
+                    return o["stable_id"]
+    return None
+
+
 def run(conn: Connection, actor: dict, connector_id, mode: str = "sync", records: list[dict] | None = None) -> dict:
     if mode not in ("preview", "sync", "replay"):
         raise ApiError(422, "invalid_mode", "mode is preview, sync or replay")
@@ -186,9 +218,6 @@ def run(conn: Connection, actor: dict, connector_id, mode: str = "sync", records
             if mode != "preview":
                 _fail(conn, c, str(ext), "?", "malformed", str(e), rid, r)
             continue
-        if cursor and str(item.get("updated_at") or "") <= cursor and mode == "sync":
-            stats["unchanged"] += 1
-            continue
         # bounded retry on rate limits
         attempts = 0
         while rate_hits > 0 and attempts < MAX_ATTEMPTS:
@@ -203,6 +232,9 @@ def run(conn: Connection, actor: dict, connector_id, mode: str = "sync", records
                         "message": "Still rate limited after 3 attempts; queued as failed."})
             if mode != "preview":
                 _fail(conn, c, item["external_id"], item["external_revision"], "rate_limited", "429 after 3 attempts", rid, r, attempts)
+            continue
+        if cursor and str(item.get("updated_at") or "") <= cursor and mode == "sync":
+            stats["unchanged"] += 1
             continue
         aud = item.get("audience")
         if aud is not None and aud not in GROUPS:
@@ -228,8 +260,10 @@ def run(conn: Connection, actor: dict, connector_id, mode: str = "sync", records
 def _fail(conn, c, ext, rev, code, msg, rid, payload, attempts=1):
     execute(conn, """insert into ingest_item(connector_id, external_id, external_revision, status, error_code, error, attempts, payload, last_run_id)
                      values (:c,:e,:r,'failed',:code,:m,:a,cast(:p as jsonb),:run)
-                     on conflict (connector_id, external_id, external_revision) do update set status='failed', error_code=excluded.error_code,
-                       error=excluded.error, attempts=ingest_item.attempts + excluded.attempts, last_run_id=excluded.last_run_id, updated_at=now()""",
+                     on conflict (connector_id, external_id, external_revision) do update set error_code=excluded.error_code,
+                       error=excluded.error, attempts=ingest_item.attempts + excluded.attempts, payload=excluded.payload,
+                       last_run_id=excluded.last_run_id, updated_at=now()
+                     where ingest_item.status = 'failed'  -- a revision already ingested stays ingested""",
             c=c["id"], e=ext, r=rev, code=code, m=msg, a=attempts, p=jsonb(payload), run=rid)
 
 
@@ -271,21 +305,17 @@ def _apply(conn, actor, c, p, item, rid, preview=False) -> dict:
                                  f"Synced revision {rev} from {c['label']}")
         _item(conn, c, ext, rev, h, u["id"], "imported", rid, item)
         return {**base, "status": "revised", "message": f"New revision {u['revision_no']} of {u['stable_id']}; claims on the old text need re-checking."}
-    # same document number or title as an existing source but different content → possible conflicting version
-    conflict_with = None
-    if not same:
-        stem = re.sub(r"\(.*?\)|-?draft.*|\.docx|\.pdf", "", item["title"].lower()).strip(" -")
-        for s in rows(conn, "select stable_id, title from design_object where project_id=:p and type_key='source' and retired_at is null", p=p["id"]):
-            if stem and stem[:28] in s["title"].lower().replace(" ", "-") or (stem[:20] and stem[:20].replace("-", " ") in s["title"].lower()):
-                conflict_with = s["stable_id"]
-                break
+    # a passage with the same heading and mostly the same words as a passage in an existing source, but different text,
+    # is treated as another version of that source. Only sources that existed before this run count, so preview and
+    # sync reach the same verdict.
+    conflict_with = None if same else _near_version(conn, p["id"], passages or [], rid)
     status = "duplicate" if same else ("conflict" if conflict_with else "imported")
     if preview:
         msg = {"duplicate": f"Identical content to {same['stable_id'] if same else ''}: would import and mark as duplicate.",
                "conflict": f"Looks like another version of {conflict_with} with different text: would import as draft for review.",
                "imported": "Would import as a new source (lifecycle: reviewed)."}[status]
         return {**base, "status": status, "message": msg}
-    attrs = {"source_system": item["source_system"], "external_id": ext, "external_revision": rev, "doc_type": item.get("doc_type", ""),
+    attrs = {"source_system": item["source_system"], "origin_system": item.get("origin_system"), "external_id": ext, "external_revision": rev, "doc_type": item.get("doc_type", ""),
              "language": "en", "audience": [item.get("audience") or "unknown"], "sensitivity": sens,
              "authority": "duplicate" if same else "unknown", "lifecycle": "draft" if conflict_with else "reviewed",
              "verification": "unverified", "locator": item.get("locator", ""), "ingestion_run": str(rid), "fixture": True,
