@@ -273,9 +273,12 @@ def downgrade():
     op.execute("alter table design_object drop constraint design_object_visibility_check")
     op.execute("alter table design_object add constraint design_object_visibility_check "
                "check (visibility in ('project','private'))")
-    op.execute("delete from link_type where key in ('broader','related','classified_as','extracted_from','cites',"
-               "'supersedes_source','duplicate_of','owned_by','stewarded_by','located_in','supplied_by','requires_approval_from',"
-               "'evidenced_by','governs','model_depends_on','models','answers_from')")
+    lab_links = ("('broader','related','classified_as','extracted_from','cites','supersedes_source','duplicate_of',"
+                 "'owned_by','stewarded_by','located_in','supplied_by','requires_approval_from','evidenced_by','governs',"
+                 "'model_depends_on','models','answers_from')")
+    # Links of these types exist once the lab or the library has been used; they go before their types do.
+    op.execute(f"delete from design_link where type_key in {lab_links}")
+    op.execute(f"delete from link_type where key in {lab_links}")
     op.execute("delete from object_type where family in ('knowledge','modeling')")
     op.execute("alter table object_type drop constraint object_type_family_check")
     op.execute("alter table object_type add constraint object_type_family_check "

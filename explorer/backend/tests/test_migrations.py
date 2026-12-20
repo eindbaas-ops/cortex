@@ -25,8 +25,12 @@ def test_downgrade_and_upgrade_on_a_disposable_database():
 
     try:
         alembic("upgrade", "head")
+        # Populate it like a real install (example, Delta case, transfer project) so the downgrade meets real rows.
+        r = subprocess.run([sys.executable, "-m", "ontology_explorer.seed"], cwd=BACKEND, env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[-2000:]
         with psycopg.connect(f"postgresql://explorer_admin@127.0.0.1:{port}/{name}") as c:
             assert c.execute("select to_regclass('source_passage') is not null").fetchone()[0]
+            assert c.execute("select count(*) from design_link where type_key='extracted_from'").fetchone()[0] > 0
         alembic("downgrade", "0001_core")
         with psycopg.connect(f"postgresql://explorer_admin@127.0.0.1:{port}/{name}") as c:
             assert c.execute("select to_regclass('source_passage') is null").fetchone()[0]

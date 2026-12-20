@@ -81,3 +81,38 @@ All new, under `explorer/` (nothing outside it changed):
 `schemas/{approved-spec,evidence}.v1.schema.json`, `examples/*`,
 `backend/{requirements.txt,alembic.ini}`, `backend/migrations/**`, `backend/ontology_explorer/*.py` (12 modules),
 `backend/tests/*.py`, `frontend/{package.json,package-lock.json,tsconfig.json,vite.config.ts,index.html}`, `frontend/src/*`.
+
+---
+
+# Phase 2 verification (2026-12-20)
+
+Automated: `scripts/explorer test` → **57 passed** (30 from Phase 1, plus the lab, library and migration tests).
+Browser checks: Playwright with Chromium at 1440×900 and with iPad (gen 7, landscape) emulation. Both runs
+logged **0 console errors**.
+
+| Claim | How it was checked | Result |
+|---|---|---|
+| The spoedreparatie case starts wrong and can be corrected | API and UI: ask as Operations → synonym → abstains on conflict → authority and supersede → ask again | €2,500 from SRC-002, then abstains, then €5,000 from SRC-001; the old rule still answers for 1 June 2025 |
+| Held-out evaluation, before and after | 22 questions in `lab_key` | 19/22 before (Q02, Q03 and Q12 fail by design), 22/22 after; nothing regressed; 0 disclosures; 0 forbidden citations |
+| Transfer without hints | FOB project, 10 questions of its own | 7/10 before (T01, T03, T04), 10/10 after; all 9 transfer checks pass |
+| Role filtering | Personas and the service identity | Support and the agent never see appendix B or the resident register, and the answer does not reveal them |
+| Leak probe | Every visible route × every persona × every restricted ID | 0 leaks in 192 checks (31 before the fixes: two were real leaks, the rest were the query echoed back) |
+| Revocation takes effect immediately | Revoke the agent's grant on SRC-004, then ask again | Abstains on the next request |
+| Ingestion | Preview against sync, idempotent repeat, retry, rate limit, revoked credential, unmapped audience, webhook | Preview matches sync; a repeat changes nothing; rate-limited items are retried twice; bad webhook input fails cleanly |
+| A learning record cannot approve | Submit an attempt, then try to change POL-001 through it | Refused; the self-review says it "does not count" |
+| MCP parity | Same identity, same calls, API against MCP | 12/12 identical |
+| Model library | Round-trip each format; every perspective of 9 generated and 6 imported models; approve; agent export | All return 200; stale edits get 409; parse errors carry line numbers; the agent receives the approved revision |
+| Generated SQL is valid | Executed in a scratch schema inside a rolled-back transaction | Executes; reserved words are quoted; FKs are inferred only from real `<table>_id` columns |
+| Composer trace | Requirement → source → schema column → test → approved spec | 5/5 checks; no duplicated objects |
+| Migration rollback | `tests/test_migrations.py` on a seeded throwaway database; by hand on a copy of a used database | Downgrade keeps Phase 1 data and re-upgrade works. The first attempt found a defect: links blocked the type deletion. Fixed. |
+| Scale | Synthetic workspace, 50 sources | Median retrieval 53 ms on this machine |
+
+Defects found and fixed in Phase 2 verification: three retrieval ranking errors (Q12, Q13, Q22) and two real
+permission leaks. Ingestion had four problems: preview differed from sync, the rate limit never fired, a retry
+could overwrite an imported item, and n8n was missing from the webhook source list. There were also Mermaid
+labelled-arrow parsing, SQL identifier quoting, an invalid empty table, a Home digest error, and the status
+label. Hints skipped the first hint because the UI counts from 1 and the server counted from 0. The schema
+downgrade failed on a populated database.
+
+Unverified: running in a real n8n, a desktop MCP client, physical tablets, and any real organisation's content.
+See [PHASE2.md](PHASE2.md).
