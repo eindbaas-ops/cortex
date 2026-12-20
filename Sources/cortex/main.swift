@@ -552,7 +552,8 @@ do {
         host.start { error in
             if let error { FileHandle.standardError.write("Could not listen on 127.0.0.1:\(port): \(error)\n".data(using: .utf8)!); exit(1) }
         }
-        try store.setSetting(ComposerLinks.portSetting, opt("port") == nil ? nil : String(port))
+        // Remember an explicit --port so the app and `composer link` use it; never forget a saved one.
+        if opt("port") != nil { try store.setSetting(ComposerLinks.portSetting, String(port)) }
         print("CORTEX API and web Composer on http://127.0.0.1:\(port)/composer/")
         print("Pair a browser (link valid 5 minutes, once): \(try ComposerLinks.url(store: store))")
         dispatchMain()

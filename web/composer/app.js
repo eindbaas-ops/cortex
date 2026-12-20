@@ -725,7 +725,7 @@ async function startNew(mode = "quick", ctx = {}) {
   }
   if (mode === "quick" && ctx.url && !ctx.title) d.body = (ctx.text ? ctx.text + "\n" : "") + ctx.url;
   if (ctx.file) {
-    try { const r = await API.get("records/" + ctx.file); d.filed.push({ id: r.record.id, title: r.record.title, kind: r.record.kindTitle, relation: "partOf" }); } catch (_) {}
+    try { const r = await API.get("records/" + ctx.file); d.filed.push({ id: r.record.id, title: r.record.title, kind: r.record.kindTitle, relation: ["theory", "framework", "concept"].includes(d.kind) ? "appliesTo" : "partOf" }); } catch (_) {}
   }
   if (!isEmpty(d)) d.updatedAt = Date.now();
   await load(d);
