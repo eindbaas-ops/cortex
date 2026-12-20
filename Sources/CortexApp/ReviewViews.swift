@@ -67,7 +67,7 @@ struct ProposalDetail: View {
                                 TextField("Note (optional, kept with a rejection)", text: $note).textFieldStyle(.roundedBorder)
                                 Button("Reject") { model.perform { try model.store.reject(p.id, note: note) } }
                                 Button("Accept") {
-                                    if let id = model.perform({ try model.store.accept(p.id) }), model.record(id) != nil, p.action == .createRecord {
+                                    if let id = model.perform({ try model.store.accept(p.id) }), model.record(id) != nil, [.createRecord, .createManuscript].contains(p.action) {
                                         model.open(id)
                                     }
                                 }
@@ -89,9 +89,11 @@ struct ProposalDetail: View {
     private func content(_ p: Proposal) -> some View {
         let payload = p.payload
         switch p.action {
-        case .createRecord, .updateRecord:
+        case .createRecord, .updateRecord, .createManuscript:
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(p.action == .createRecord ? "New \(payload.kind.flatMap(RecordKind.init(loose:))?.title ?? "record")" : "Changes to “\(model.record(p.targetID)?.displayTitle ?? "")”")
+                SectionHeader(p.action == .createManuscript ? "New manuscript (lands in Publications as a Draft)"
+                              : p.action == .createRecord ? "New \(payload.kind.flatMap(RecordKind.init(loose:))?.title ?? "record")"
+                              : "Changes to “\(model.record(p.targetID)?.displayTitle ?? "")”")
                 if let t = payload.title { Text(t).font(Theme.serif(20, .semibold)) }
                 if let e = payload.epistemic.flatMap(Epistemic.init(rawValue:)) { EpistemicBadge(epistemic: e) }
                 if let b = payload.body {

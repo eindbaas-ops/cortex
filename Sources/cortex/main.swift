@@ -31,6 +31,8 @@ Propose (for agents: nothing changes until a person accepts it in the app)
   propose link <from-id> <to-id> --relation r
   propose update <id> [--title T] [--body B] [--field key=value]… [--tag t]…
   propose revision <manuscript-id> --body-file revised.md [--title T]
+  propose manuscript --title T [--body-file draft.md | --body B] [--field key=value]… [--tag t]… [--link id:relation]…
+                                           A new manuscript; accepted, it lands in Publications as a Draft
   propose --json-file proposal.json            (use - for stdin)
       all: --rationale "why" --agent NAME  (or set CORTEX_AGENT)  [--request <request-id>]
   proposals [--status pending|accepted|rejected|all] [--request <id>]
@@ -348,7 +350,7 @@ do {
                                 payload: input.payload, rationale: input.rationale ?? rationale, requestID: requestID))
             break
         }
-        guard let sub = rest.first else { fail("propose note|evidence|link|update|revision …") }
+        guard let sub = rest.first else { fail("propose note|evidence|link|update|revision|manuscript …") }
         let args = Array(rest.dropFirst())
         switch sub {
         case "note", "record":
@@ -381,6 +383,17 @@ do {
             let body = try opt("body-file").map { try String(contentsOfFile: $0, encoding: .utf8) } ?? opt("body")
             try submit(Proposal(agent: agentName, action: .reviseManuscript, targetID: target.id,
                                 payload: ProposalPayload(title: opt("title"), body: body), rationale: rationale, requestID: requestID))
+        case "manuscript":
+            guard let title = opt("title") else { fail("propose manuscript needs --title") }
+            let body = try opt("body-file").map { try String(contentsOfFile: $0, encoding: .utf8) } ?? opt("body")
+            let links = try (options["link"] ?? []).map { spec -> ProposedLink in
+                let parts = spec.split(separator: ":", maxSplits: 1).map(String.init)
+                return ProposedLink(to: try resolve(parts[0]).id, relation: parts.count > 1 ? parts[1] : "partOf")
+            }
+            try submit(Proposal(agent: agentName, action: .createManuscript,
+                                payload: ProposalPayload(title: title, body: body, fields: fieldsOption(), tags: options["tag"],
+                                                         links: links.isEmpty ? nil : links),
+                                rationale: rationale, requestID: requestID))
         default:
             fail("unknown proposal type \(sub)")
         }

@@ -159,3 +159,21 @@ textarea.prose { min-height: 220px; font: 16px/1.6 var(--serif); resize: vertica
   .capture { font-size: 18px; }
   .title-input { font-size: 24px; }
 }
+
+/* Editorial status of a long-form manuscript, and the slug field */
+.pubstatus { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.pubstatus:empty { display: none; }
+.status-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel); color: var(--muted); }
+.pill.st-draft { background: var(--panel); color: var(--ink); }
+.pill.st-review { background: rgba(168, 100, 0, 0.14); color: var(--warn); }
+.pill.st-approved, .pill.st-published { background: rgba(47, 122, 74, 0.13); color: var(--ok); }
+.pill.st-revised { background: var(--accent-soft); color: var(--accent); }
+.issues { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
+.issues .bad { color: var(--warn); font-weight: 600; }
+.issues .warn { color: var(--muted); }
+.hint.ok, .slug-hint.ok { color: var(--ok); }
+.slug-hint.bad { color: var(--warn); }
+.field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.slug-row { display: flex; gap: 6px; }
+.slug-row input { flex: 1; }

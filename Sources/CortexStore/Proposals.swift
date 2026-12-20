@@ -31,7 +31,7 @@ extension RecordStore {
                 throw StoreError.invalid("create_record needs a title.")
             }
             if let k = p.payload.kind, RecordKind(loose: k) == nil { throw StoreError.invalid("Unknown kind \(k).") }
-            if k(p.payload.kind) == .manuscript { throw StoreError.invalid("Agents may not create manuscripts; propose a note instead.") }
+            if k(p.payload.kind) == .manuscript { throw StoreError.invalid("Use create_manuscript to propose a manuscript draft.") }
             for l in p.payload.links ?? [] { try exists(l.to, "Link target") }
         case .updateRecord:
             try exists(p.targetID, "Target")
@@ -49,6 +49,12 @@ extension RecordStore {
             try exists(p.targetID, "Manuscript")
             guard try record(p.targetID!)?.kind == .manuscript else { throw StoreError.invalid("Target is not a manuscript.") }
             guard p.payload.body != nil || p.payload.title != nil else { throw StoreError.invalid("A revision needs a body or title.") }
+        case .createManuscript:
+            guard let title = p.payload.title, !title.trimmingCharacters(in: .whitespaces).isEmpty else {
+                throw StoreError.invalid("create_manuscript needs a title.")
+            }
+            if let kind = p.payload.kind, k(kind) != .manuscript { throw StoreError.invalid("create_manuscript always makes a manuscript; leave out kind.") }
+            for l in p.payload.links ?? [] { try exists(l.to, "Link target") }
         }
     }
 
@@ -109,6 +115,15 @@ extension RecordStore {
                 if let t = payload.title { m.title = t }
                 if let b = payload.body { m.body = b }
                 produced = try save(m, reason: "agent").id
+            case .createManuscript:
+                // Always a Draft: review, approval and publishing stay with a person in the app.
+                let r = try save(Record(kind: .manuscript, title: payload.title ?? "Untitled", body: payload.body ?? "",
+                                        status: Workflow.draft, fields: payload.fields ?? [:], tags: payload.tags ?? [],
+                                        origin: origin, verified: false))
+                for l in payload.links ?? [] {
+                    try link(r.id, to: l.to, as: Relation(rawValue: l.relation) ?? .partOf, origin: origin)
+                }
+                produced = r.id
             }
             try db.execute("UPDATE proposals SET status = 'accepted', decided_at = ?, result = ? WHERE id = ?",
                            [.double(Date().timeIntervalSince1970), .text(produced), .text(id)])

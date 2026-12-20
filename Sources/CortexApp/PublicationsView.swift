@@ -19,7 +19,10 @@ struct PublicationsList: View {
                     Section(status) {
                         ForEach(items) { m in
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(m.displayTitle).font(Theme.serif(14, .medium)).lineLimit(2)
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text(m.displayTitle).font(Theme.serif(14, .medium)).lineLimit(2)
+                                    OriginBadge(origin: m.origin)
+                                }
                                 Text([m.fields["collection"] ?? "", "\(WordCount.count(m.body).formatted()) words"]
                                     .filter { !$0.isEmpty }.joined(separator: " · "))
                                     .font(.caption).foregroundStyle(.secondary)
@@ -41,6 +44,28 @@ struct PublicationsList: View {
             Button { model.showPublishingSettings = true } label: { Label("Publishing Settings", systemImage: "gearshape") }
                 .help("n8n webhook, credential and dry-run mode")
         }
+    }
+}
+
+/// Where a manuscript came from, when it was not written in the app: the web Composer or an agent.
+struct OriginBadge: View {
+    let origin: String
+
+    var body: some View {
+        if let (label, icon) = Self.describe(origin) {
+            Label(label, systemImage: icon)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 5).padding(.vertical, 1)
+                .background(.quaternary.opacity(0.6), in: Capsule())
+                .help(origin.hasPrefix("agent:") ? "Proposed by \(origin.dropFirst(6)) and accepted by you" : "Written in the web Composer")
+        }
+    }
+
+    static func describe(_ origin: String) -> (String, String)? {
+        if origin == "composer" { return ("Composer", "globe") }
+        if origin.hasPrefix("agent:") { return ("Agent", "sparkles") }
+        return nil
     }
 }
 

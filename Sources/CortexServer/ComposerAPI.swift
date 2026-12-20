@@ -9,8 +9,9 @@ import Foundation
 /// Private by design: it listens on the loopback interface, accepts only its own Host names (no DNS
 /// rebinding), refuses cross-origin writes, and every `/api/v1` route except pairing needs a session
 /// token. It can capture, edit (version-checked), connect, cite, render, ask agents and accept or
-/// reject their proposals. It cannot publish, approve, delete or change a manuscript's workflow
-/// status: those stay in the CORTEX app. See docs/API.md.
+/// reject their proposals, and send a Draft manuscript to Review (the same manual step as the app's
+/// "Send to Review"). It cannot approve, publish, delete or set any other workflow status: those stay
+/// in the CORTEX app. See docs/API.md.
 public final class ComposerAPI {
     public struct Config: Sendable {
         public var port: UInt16
@@ -100,6 +101,7 @@ public final class ComposerAPI {
             let body = try decode(CheckpointIn.self, r)
             return .json(RevisionDTO(try store.checkpoint(p[1], label: body.label ?? "")), status: 201)
         case ("POST", 3, "records") where p[2] == "ask": return try ask(p[1], r)
+        case ("POST", 3, "records") where p[2] == "submit-for-review": return try submitForReview(p[1], r)
         case ("GET", 2, "revisions"):
             guard let rev = try store.revision(p[1]) else { throw Self.notFound() }
             return .json(RevisionDTO(rev, body: true))
@@ -126,6 +128,9 @@ public final class ComposerAPI {
             return .json(["rejected": p[1]])
         case ("GET", 2, "articles"): return try article(p[1])
         case ("GET", 2, "publication"): return try publication(p[1])
+        case ("GET", 1, "slug-suggestion"):
+            // The same rule the approval check uses, so Composer never suggests a slug CORTEX would refuse.
+            return .json(["slug": PublicationService.suggestSlug(r.query["title"] ?? "")])
         default:
             return .error(404, "No such route. Publishing, approval and deletion are done in the CORTEX app.")
         }
@@ -367,6 +372,22 @@ public final class ComposerAPI {
         }
         guard pub != nil || manuscript != nil else { throw Self.notFound("No manuscript or publication for article \(articleID)") }
         return .json(ArticleDTO(articleID: articleID, publication: pub.map(Brief.init), manuscript: manuscript.map(Brief.init)))
+    }
+
+    struct SubmitIn: Decodable { var version: Int? }
+
+    /// Draft → Review only. Approval, publishing and every other status change stay in the CORTEX app.
+    private func submitForReview(_ id: RecordID, _ r: HTTPRequest) throws -> HTTPResponse {
+        let i = try decode(SubmitIn.self, r)
+        guard let rec = try store.record(id) else { throw Self.notFound() }
+        guard rec.kind == .manuscript else { throw Self.bad("Only manuscripts go to review.") }
+        guard let v = i.version else { throw Self.bad("version is required: send the version you last saw") }
+        if rec.version != v { throw StoreError.conflict(current: rec) }
+        guard rec.status == Workflow.draft else {
+            throw APIError(status: 422, message: "Only a Draft can be sent to Review from Composer (this one is \(rec.status)). Approval and publishing happen in the CORTEX app.")
+        }
+        try PublicationService(store: store).submitForReview(id)
+        return .json(try detailDTO(id))
     }
 
     private func publication(_ id: RecordID) throws -> HTTPResponse {

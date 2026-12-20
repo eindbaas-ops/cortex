@@ -172,6 +172,7 @@ async function sync(d = doc, reason) {
       detail = res;
       setState(unsynced(d) ? "unsaved" : "saved", unsynced(d) ? undefined : "Saved " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
       renderFiled(); renderModes(); refreshPanel();
+      if (d.mode === "longform") refreshStatusSoon();
     }
     return true;
   } catch (e) {
@@ -229,7 +230,9 @@ async function poll() {
     const d = await API.get("records/" + doc.recordID);
     const sig = (x) => x ? x.proposals.map((p) => p.id).join() + "|" + x.connections.map((c) => c.linkID).join() : "";
     const changed = sig(d) !== sig(detail);
+    const statusChanged = !detail || !detail.record || detail.record.status !== d.record.status;
     detail = d;
+    if (statusChanged && doc.mode === "longform") refreshStatusSoon();
     if (changed && doc.mode === "dialogue") renderEditor();
     if (changed) refreshPanel(true);
     if (d.record.version !== doc.version && !unsynced(doc) && !syncing) {
@@ -261,6 +264,7 @@ function fieldInputs(kind, skip = []) {
   if (!k) return [];
   return k.fields.filter((f) => !skip.includes(f.key)).map((f) => {
     const val = doc.fields[f.key] || "";
+    if (kind === "manuscript" && f.key === "slug") return slugInput(f, val);
     const set = (e) => { const v = e.target.value; if (v) doc.fields[f.key] = v; else delete doc.fields[f.key]; touch(); };
     let input;
     if (f.type === "choice") input = h("select", { onchange: set }, h("option", { value: "" }, "–"), ...f.options.map((o) => h("option", { value: o, selected: o === val }, o)));
@@ -276,6 +280,97 @@ function bodyArea(cls, placeholder) {
   t.value = doc.body;
   return t;
 }
+/** The slug field: checked as you type against the rule CORTEX's approval uses (from /vocabulary). */
+function slugInput(f, val) {
+  const rule = vocab && vocab.slugPattern ? new RegExp(vocab.slugPattern) : null;
+  const hint = h("span", { class: "hint slug-hint" });
+  const check = (v) => {
+    hint.className = "hint slug-hint";
+    if (!rule) { hint.textContent = ""; return; }
+    if (!v) { hint.textContent = "Needed before approval."; return; }
+    const ok = rule.test(v);
+    hint.classList.add(ok ? "ok" : "bad");
+    hint.textContent = ok ? "Valid slug" : "Only lowercase letters, digits and single hyphens (e.g. make-buy-or-prompt).";
+  };
+  const input = h("input", { type: "text", value: val, spellcheck: "false", autocapitalize: "off", "aria-label": f.label,
+    oninput: (e) => { const v = e.target.value; if (v) doc.fields.slug = v; else delete doc.fields.slug; check(v); touch(); } });
+  const suggest = h("button", { type: "button", title: "Make a slug from the title, as CORTEX would", onclick: async (e) => {
+    e.preventDefault();
+    if (!doc.title.trim()) { note("Give the manuscript a title first.", true); return; }
+    try {
+      const r = await API.get("slug-suggestion?title=" + encodeURIComponent(doc.title));
+      input.value = r.slug;
+      input.dispatchEvent(new Event("input"));
+    } catch (err) { note(err.offline ? "Suggesting a slug needs CORTEX (offline)." : err.message, true); }
+  } }, "Suggest");
+  check(val);
+  return h("div", { class: "field" }, h("span", {}, f.label), h("span", { class: "slug-row" }, input, suggest), hint);
+}
+
+// ---------- editorial status (long-form) ----------
+const STATUS_TEXT = {
+  Draft: "In CORTEX ▸ Publications as a Draft.",
+  Review: "In Review. Approve it in CORTEX ▸ Publications.",
+  Approved: "Approved in CORTEX. Publishing happens there.",
+  Published: "Published.",
+  Revised: "Changed since it was published. Approve again in CORTEX ▸ Publications.",
+};
+const refreshStatusSoon = debounce(() => refreshStatus(), 600);
+
+/** Shows where this manuscript stands on the editorial desk, from GET publication/:id (read-only). */
+async function refreshStatus() {
+  const box = $("#lf-status");
+  if (!box || !doc || doc.mode !== "longform") return;
+  if (!doc.recordID) {
+    box.replaceChildren(h("div", { class: "status-row" }, h("span", { class: "pill" }, "Not saved"),
+      h("span", { class: "hint" }, "Once saved, it appears in CORTEX ▸ Publications as a Draft.")));
+    return;
+  }
+  const id = doc.recordID;
+  let s;
+  try { s = await API.get("publication/" + id); }
+  catch (e) { box.replaceChildren(h("span", { class: "hint" }, e.offline ? "Status needs CORTEX (offline)." : "Status unavailable: " + e.message)); return; }
+  const now = $("#lf-status");
+  if (!now || !doc || doc.recordID !== id) return;
+  const blocking = s.issues.filter((i) => i.severity === "blocking");
+  const warnings = s.issues.filter((i) => i.severity !== "blocking");
+  let text = STATUS_TEXT[s.status] || "";
+  if (s.status === "Approved" && s.awaitingConfirmation) text = "Delivered; waiting for Convergency to confirm it.";
+  if (s.status === "Published" && s.revisionNumber) text = `Published revision ${s.revisionNumber}.`;
+  const row = h("div", { class: "status-row" }, h("span", { class: "pill st-" + s.status.toLowerCase() }, s.status), h("span", { class: "hint" }, text));
+  if (s.publicURL && /^https?:\/\//.test(s.publicURL)) row.append(h("a", { href: s.publicURL, target: "_blank", rel: "noopener" }, "Public page"));
+  if (s.status === "Draft") {
+    row.append(h("span", { class: "spacer" }), h("button", { onclick: sendToReview, title: blocking.length
+      ? "You can send it now; CORTEX will not approve it until the problems below are fixed."
+      : "Move it to Review in CORTEX. Approval and publishing stay in the app." }, "Send to Review"));
+  }
+  const kids = [row];
+  if (["Draft", "Review", "Revised"].includes(s.status) && s.issues.length) {
+    kids.push(h("ul", { class: "issues" },
+      ...blocking.map((i) => h("li", { class: "bad" }, i.message)),
+      ...warnings.map((i) => h("li", { class: "warn" }, i.message))));
+  } else if (["Draft", "Review", "Revised"].includes(s.status)) {
+    kids.push(h("p", { class: "hint ok" }, "Ready for approval."));
+  }
+  now.replaceChildren(...kids);
+}
+
+/** Draft → Review (the same manual step as the app's button). Saves first; version-checked. */
+async function sendToReview() {
+  if (unsynced(doc) && !(await sync())) { note("Save the manuscript first (it is not in CORTEX yet).", true); return; }
+  try {
+    const res = await API.post(`records/${doc.recordID}/submit-for-review`, { version: doc.version });
+    doc.version = res.record.version;
+    detail = res;
+    await Drafts.put(doc);
+    note("Sent to Review. Approve it in CORTEX ▸ Publications.");
+  } catch (e) {
+    if (e.status === 409 && e.data && e.data.current) { doc.conflict = e.data.current; setState("conflict"); showConflict(); }
+    else note(e.offline ? "Sending to Review needs CORTEX (offline)." : e.message, true);
+  }
+  refreshStatus();
+}
+
 function titleInput(placeholder) {
   return h("input", { class: "title-input", placeholder, value: doc.title, oninput: (e) => { doc.title = e.target.value; touch(); } });
 }
@@ -380,11 +475,13 @@ function renderLongform(ed) {
     outline,
     h("span", { class: "spacer" }),
     h("span", { class: "muted", id: "lf-words" }));
-  wrap.append(h("div", { class: "pane" }, h("div", { class: "write" }, titleInput("Title"), tools, details, area)));
+  const status = h("div", { id: "lf-status", class: "pubstatus", "aria-live": "polite" });
+  wrap.append(h("div", { class: "pane" }, h("div", { class: "write" }, titleInput("Title"), status, tools, details, area)));
   if (preview) wrap.append(h("div", { class: "pane preview", id: "preview" }, h("p", { class: "muted" }, "Rendering…")));
   ed.append(wrap);
   if (preview) renderPreview();
   if (doc.recordID || doc.body) fillOutline(outline);
+  refreshStatus();
 }
 
 async function fillOutline(select) {

@@ -195,6 +195,8 @@ struct SuggestionRow: View {
             return "\(from) \(rel) \(to)\(strength)"
         case .reviseManuscript:
             return "Revise the manuscript text"
+        case .createManuscript:
+            return "New manuscript draft: “\(pl.title ?? "")”"
         }
     }
 }

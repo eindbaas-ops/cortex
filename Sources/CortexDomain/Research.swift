@@ -73,6 +73,8 @@ public struct Proposal: Identifiable, Hashable, Codable, Sendable {
         case link
         case addEvidence = "add_evidence"
         case reviseManuscript = "revise_manuscript"
+        /// A new manuscript. Accepting it creates the manuscript as a Draft, never further along the workflow.
+        case createManuscript = "create_manuscript"
 
         public var title: String {
             switch self {
@@ -81,6 +83,7 @@ public struct Proposal: Identifiable, Hashable, Codable, Sendable {
             case .link: "New connection"
             case .addEvidence: "Evidence"
             case .reviseManuscript: "Manuscript revision"
+            case .createManuscript: "New manuscript draft"
             }
         }
     }

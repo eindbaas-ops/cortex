@@ -4,8 +4,10 @@ The API serves the web Composer and any other private client. It reads and write
 database as the app and the `cortex` CLI, through the same store: version checks, revision history and
 proposals behave exactly as they do there.
 
-It is **not** a publishing API. There is no route to approve, publish, change a publication's status or
-delete anything. Those stay in the CORTEX app, behind a person.
+It is **not** a publishing API. There is no route to approve, publish or delete anything, and the only
+workflow step it can take is sending a Draft manuscript to Review (the same manual step as the app's
+**Send to Review** button). Approval, publishing and every other status change stay in the CORTEX app,
+behind a person.
 
 ## Running it
 
@@ -54,7 +56,7 @@ All under `/api/v1/`, JSON in and out, a session token required except for `heal
 | `GET health` | `{"ok": "true", "api": "1", "database": "<16 hex>"}`: `database` fingerprints the database file, so the app can tell when the server on the port uses another database |
 | `POST pair` `{code, name}` | `201 {token}`; 401 for an unknown, used or expired code |
 | `GET me` | API version and whether an agent command is configured |
-| `GET vocabulary` | Kinds with their fields, relations, epistemic statuses |
+| `GET vocabulary` | Kinds with their fields, relations, epistemic statuses, and `slugPattern`: the slug rule approval enforces (a JavaScript-compatible regular expression) |
 | `GET search?q=&kinds=&limit=` | Full-text search, same syntax as the CLI |
 | `GET records?kinds=&limit=` | Recently changed records |
 | `POST records` | Create. `{quick: true, body}` parses like quick capture (`theory: …`, `#tag`, `!2`); otherwise `{kind, title, body, fields, tags, mode}`. `filed: [{id, relation}]` links it. Origin is `composer`; sources start unverified; `publication` records are refused. |
@@ -62,6 +64,7 @@ All under `/api/v1/`, JSON in and out, a session token required except for `heal
 | `PUT records/:id` | Update. Requires `version`; a stale version gives `409 {current}` and changes nothing. `reason: "conflict"` saves over a newer version on purpose (Keep mine) and keeps the other in history; `"checkpoint"` names a version. |
 | `GET records/:id/revisions`, `GET revisions/:id` | History, and one revision with its text |
 | `POST records/:id/checkpoint` `{label}` | Keep a named version |
+| `POST records/:id/submit-for-review` `{version}` | Draft manuscript → Review. Requires `version` (stale gives `409 {current}`); a manuscript that is not a Draft gives 422 and changes nothing. It cannot approve or publish. |
 | `POST records/:id/ask` `{question, version}` | Research dialogue: appends the question and starts an agent request; the answer arrives as a proposal |
 | `POST links` `{from, to, relation}` | Connect two records |
 | `GET graph/:id?depth=1\|2` | Neighbourhood for the canvas (at most 120 nodes) |
@@ -73,10 +76,11 @@ All under `/api/v1/`, JSON in and out, a session token required except for `heal
 | `GET proposals?record=\|request=` | Pending proposals |
 | `POST proposals/:id/accept\|reject` | A person's decision, as in the app's Review |
 | `GET articles/:article-id` | The publication record and manuscript behind a Convergency article |
-| `GET publication/:id` | Read-only publication state and checks for a manuscript |
+| `GET publication/:id` | Read-only publication state and checks for a manuscript: `status`, `approvedAt`, `revisionNumber`, `publishedAt`, `publicURL`, `awaitingConfirmation`, `issues: [{severity: blocking\|warning, message}]` |
+| `GET slug-suggestion?title=` | `{slug}`: the slug the app's **Suggest** button would make for this title |
 
 Errors are `{"error": "…"}` with a fitting status: 400 bad input, 401 not signed in, 403 cross-origin,
-404 unknown, 409 version conflict, 421 unknown host.
+404 unknown, 409 version conflict, 421 unknown host, 422 refused by the store or the workflow.
 
 ## Moving to a hosted API
 

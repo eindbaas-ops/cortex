@@ -53,6 +53,8 @@ cortex propose evidence <source-or-annotation-id> <hypothesis-id> --relation con
 cortex propose link <from-id> <to-id> --relation appliesTo
 cortex propose update <id> --field doi=10.1234/abc --tag needs-check
 cortex propose revision <manuscript-id> --body-file revised.md --rationale "Tightened section 2"
+cortex propose manuscript --title "Make, buy or prompt" --body-file draft.md \
+  --field abstract="…" --link <dossier-id>:partOf --rationale "Draft from the dossier's findings"
 cortex propose --json-file proposal.json     # or - for stdin
 ```
 
@@ -74,11 +76,12 @@ them with their outcome. A JSON proposal looks like this:
 
 | action | target_id | payload |
 |---|---|---|
-| `create_record` | — | `kind` (not `manuscript`), `title`, optional `body`, `fields`, `tags`, `epistemic`, `links` |
+| `create_record` | — | `kind` (not `manuscript`: use `create_manuscript`), `title`, optional `body`, `fields`, `tags`, `epistemic`, `links` |
 | `update_record` | record | any of `title`, `body`, `fields` (merged), `tags` (added) |
 | `link` | — | `from`, `to`, `relation` |
 | `add_evidence` | — | `from` (evidence), `to` (claim), `relation` (`supports` or `contradicts`), optional `strength`, `locator`, `note` |
 | `revise_manuscript` | manuscript | `body`, optional `title`. Accepting keeps the old text in history. An approved manuscript goes back to Review. |
+| `create_manuscript` | — | `title`, optional `body`, `fields` (e.g. `subtitle`, `abstract`, `slug`), `tags`, `links` (default relation `partOf`). Accepting creates the manuscript as a **Draft** in Publications, marked as agent-written; it never starts in Review or later. Sending it to Review, approval and publishing stay with a person. |
 
 ## Requests from the person
 

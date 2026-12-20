@@ -348,7 +348,37 @@ test("agent proposals change nothing until a person accepts") {
     try store.reject(rev.id, note: "Keep my voice")
     check(try store.record(m.id)?.body == "Original", "rejected revision not applied")
     check((try? store.propose(Proposal(agent: "x", action: .createRecord, payload: ProposalPayload(kind: "manuscript", title: "Auto")))) == nil,
-          "agents cannot create manuscripts")
+          "create_record cannot make a manuscript")
+}
+
+test("agents may propose a manuscript, which lands as a Draft only") {
+    let store = try RecordStore.inMemory()
+    let dossier = try store.save(Record(kind: .dossier, title: "AI in firms"))
+    let before = try store.count(kind: .manuscript)
+    let p = try store.propose(Proposal(agent: "writer-bot", action: .createManuscript,
+                                       payload: ProposalPayload(title: "Make, buy or prompt", body: "Draft text",
+                                                                fields: ["abstract": "Short", "slug": "make-buy-or-prompt"],
+                                                                links: [ProposedLink(to: dossier.id, relation: "partOf")]),
+                                       rationale: "From the dossier"))
+    check(try store.count(kind: .manuscript) == before, "nothing created before acceptance")
+    let id = try store.accept(p.id)
+    let m = try store.record(id)
+    check(m?.kind == .manuscript, "a manuscript")
+    check(m?.status == Workflow.draft, "lands as Draft: \(m?.status ?? "-")")
+    check(m?.origin == "agent:writer-bot" && m?.verified == false, "marked as agent-written")
+    check(m?.fields["slug"] == "make-buy-or-prompt" && m?.fields["abstract"] == "Short", "fields kept")
+    check(try store.links().contains { $0.fromID == id && $0.toID == dossier.id && $0.relation == .partOf }, "filed under the dossier")
+    check(try store.publicationState(id).approvedRevisionID == nil, "no approved revision")
+    // Whatever the payload says, it never starts further along the workflow.
+    let sneaky = try store.propose(Proposal(agent: "x", action: .createManuscript,
+                                            payload: ProposalPayload(title: "Pre-approved?", fields: ["status": Workflow.approved])))
+    check(try store.record(try store.accept(sneaky.id))?.status == Workflow.draft, "a status field does not move it past Draft")
+    check((try? store.propose(Proposal(agent: "x", action: .createManuscript, payload: ProposalPayload(title: " ")))) == nil, "needs a title")
+    check((try? store.propose(Proposal(agent: "x", action: .createManuscript, payload: ProposalPayload(kind: "note", title: "T")))) == nil,
+          "kind other than manuscript refused")
+    check((try? store.propose(Proposal(agent: "x", action: .createManuscript,
+                                       payload: ProposalPayload(title: "T", links: [ProposedLink(to: "missing", relation: "partOf")])))) == nil,
+          "unknown link target refused")
 }
 
 test("citations resolve only to library sources and the bibliography uses stored metadata") {
@@ -1028,8 +1058,49 @@ test("composer API: hosts, origins, pairing, saves without overwriting, no publi
     let (rs, _) = call("POST", "/api/v1/agent-requests", ["instruction": "Find evidence", "recordIDs": [id], "mode": "quick"], token: token)
     check(rs == 201 && started.count == 1 && started[0].context.selection.map(\.id) == [id], "agent request with context")
 
+    // The slug rule is shared: /vocabulary carries approval's pattern, and the suggestion is the app's own.
+    let vocab = call("GET", "/api/v1/vocabulary", token: token).1
+    check(vocab["slugPattern"] as? String == PublicationService.slugPattern.pattern, "vocabulary carries the approval slug rule")
+    let (sgs, sg) = call("GET", "/api/v1/slug-suggestion", token: token, query: ["title": "Make, Buy — or Prompt? (2026)"])
+    let suggested = sg["slug"] as? String ?? ""
+    check(sgs == 200 && suggested == PublicationService.suggestSlug("Make, Buy — or Prompt? (2026)"), "suggestion matches the app: \(suggested)")
+    check(PublicationService.slugPattern.firstMatch(in: suggested, range: NSRange(suggested.startIndex..., in: suggested)) != nil,
+          "the suggestion passes the rule")
+
+    // Send to Review: Draft → Review only, version-checked, never further.
+    let (ms, mb) = call("POST", "/api/v1/records", ["kind": "manuscript", "title": "Composer essay", "body": "Text",
+                                                    "fields": ["slug": "Bad Slug"]], token: token)
+    let man = mb["record"] as? [String: Any] ?? [:]
+    let mid = man["id"] as? String ?? ""
+    let mv = man["version"] as? Int ?? 0
+    check(ms == 201 && man["status"] as? String == Workflow.draft, "a Composer manuscript starts as Draft")
+    let pubState = call("GET", "/api/v1/publication/\(mid)", token: token).1
+    let issueTexts = (pubState["issues"] as? [[String: Any]] ?? []).compactMap { $0["message"] as? String }
+    check(pubState["status"] as? String == Workflow.draft && issueTexts.contains { $0.contains("slug may only") }, "status strip data: status and slug issue")
+    check(call("POST", "/api/v1/records/\(mid)/submit-for-review", ["version": mv - 1], token: token).0 == 409, "stale version refused")
+    check(call("POST", "/api/v1/records/\(mid)/submit-for-review", [:], token: token).0 == 400, "version required")
+    check(try store.record(mid)?.status == Workflow.draft, "still a Draft after refusals")
+    let (rvs, rvb) = call("POST", "/api/v1/records/\(mid)/submit-for-review", ["version": mv], token: token)
+    let reviewed = rvb["record"] as? [String: Any] ?? [:]
+    check(rvs == 200 && reviewed["status"] as? String == Workflow.review, "sent to Review")
+    check(try store.record(mid)?.status == Workflow.review, "stored as Review")
+    check(try store.publicationState(mid).approvedRevisionID == nil, "sending to Review approves nothing")
+    let rv = reviewed["version"] as? Int ?? 0
+    check(call("POST", "/api/v1/records/\(mid)/submit-for-review", ["version": rv], token: token).0 == 422, "only a Draft can be sent")
+    check(try store.record(mid)?.status == Workflow.review, "a second send changes nothing")
+    check(call("POST", "/api/v1/records/\(id)/submit-for-review", ["version": try store.record(id)!.version], token: token).0 == 400,
+          "not a manuscript")
+    // An approved manuscript cannot be pushed back (or anywhere) from Composer.
+    var fixed = try store.record(mid)!
+    fixed.fields = ["slug": "composer-essay", "abstract": "A short abstract."]
+    fixed = try store.save(fixed)
+    _ = try PublicationService(store: store).approve(mid)
+    let approvedVersion = try store.record(mid)!.version
+    check(call("POST", "/api/v1/records/\(mid)/submit-for-review", ["version": approvedVersion], token: token).0 == 422, "approved stays approved")
+    check(try store.record(mid)?.status == Workflow.approved, "still Approved")
+
     // Nothing publishes, approves or deletes through this API.
-    for (m, path) in [("POST", "/api/v1/publish"), ("DELETE", "/api/v1/records/\(id)"), ("POST", "/api/v1/records/\(id)/approve"),
+    for (m, path) in [("POST", "/api/v1/publish"), ("DELETE", "/api/v1/records/\(id)"), ("POST", "/api/v1/records/\(id)/approve"), ("POST", "/api/v1/records/\(id)/publish"),
                       ("PUT", "/api/v1/publication/\(id)")] {
         check(call(m, path, [:], token: token).0 == 404, "no route for \(m) \(path)")
     }

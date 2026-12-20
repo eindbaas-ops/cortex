@@ -1,4 +1,5 @@
 import CortexDomain
+import CortexPublish
 import CortexStore
 import Foundation
 
@@ -113,10 +114,11 @@ struct ProposalDTO: Encodable {
         status = p.status.rawValue
         requestID = p.requestID
         createdAt = p.createdAt
-        proposedBody = p.action == .updateRecord || p.action == .reviseManuscript ? p.payload.body : nil
+        proposedBody = [.updateRecord, .reviseManuscript, .createManuscript].contains(p.action) ? p.payload.body : nil
         func title(_ id: RecordID?) -> String { id.flatMap { try? store.record($0) }.map(\.displayTitle) ?? "?" }
         switch p.action {
         case .createRecord: summary = "New \(p.payload.kind ?? "note"): \(p.payload.title ?? "")"
+        case .createManuscript: summary = "New manuscript draft: \(p.payload.title ?? "")"
         case .updateRecord, .reviseManuscript: summary = "Change “\(title(p.payload.to ?? p.payload.from))”"
         case .link, .addEvidence:
             let rel = Relation(rawValue: p.payload.relation ?? "")?.forward ?? "related to"
@@ -214,6 +216,8 @@ struct Vocabulary: Encodable {
     struct Rel: Encodable { var id: String; var forward: String; var inverse: String }
     var kinds: [Kind]
     var relations: [Rel]
+    /// The slug rule the approval check enforces (a JavaScript-compatible regular expression).
+    var slugPattern = PublicationService.slugPattern.pattern
     init() {
         kinds = RecordKind.allCases.map { k in
             Kind(id: k.rawValue, title: k.title, area: k.area.rawValue, statuses: k.statuses, fields: k.fields.map { f in
