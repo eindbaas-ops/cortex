@@ -47,6 +47,12 @@ public final class RecordStore {
 
     public static func inMemory() throws -> RecordStore { try RecordStore(path: ":memory:") }
 
+    /// Changes whenever another connection (the web Composer's server, `cortex serve`, the CLI, an
+    /// agent) commits to this database. Writes through this connection do not change it.
+    public func externalChangeToken() -> Int? {
+        (try? db.query("PRAGMA data_version"))?.first?.values.first?.int
+    }
+
     /// `~/Library/Application Support/Cortex/cortex.sqlite`, overridable with `CORTEX_DB` in the
     /// environment or, for an app opened through a link (which gets no environment), in that app's
     /// own defaults domain: `defaults write <bundle id> CORTEX_DB <path>`.

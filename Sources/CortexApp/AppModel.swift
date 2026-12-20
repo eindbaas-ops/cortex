@@ -160,6 +160,22 @@ final class AppModel {
         store.onChange = { [weak self] in
             Task { @MainActor in self?.revision += 1 }
         }
+        watchExternalChanges()
+    }
+
+    /// Picks up writes made through other connections to the same database: the web Composer's
+    /// server (which has its own connection), `cortex serve`, the CLI and agents.
+    @ObservationIgnored private var externalToken: Int?
+    @ObservationIgnored private var externalTimer: Timer?
+    private func watchExternalChanges() {
+        externalToken = store.externalChangeToken()
+        externalTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let token = self.store.externalChangeToken(), token != self.externalToken else { return }
+                self.externalToken = token
+                self.revision += 1
+            }
+        }
     }
 
     static func live() -> AppModel {

@@ -1040,5 +1040,18 @@ test("composer API: hosts, origins, pairing, saves without overwriting, no publi
     check(call("GET", "/api/v1/me", token: token).0 == 401, "revoked token refused")
 }
 
+test("writes through another connection are noticed (the app refreshes after Composer saves)") {
+    let dir = try scratchDir("external-change")
+    let path = dir.appendingPathComponent("cortex.sqlite").path
+    let app = try RecordStore(path: path)
+    let composer = try RecordStore(path: path)
+    let before = app.externalChangeToken()
+    check(before != nil, "token readable")
+    _ = try app.save(Record(kind: .note, title: "Own write"))
+    check(app.externalChangeToken() == before, "own writes do not count as external")
+    _ = try composer.save(Record(kind: .note, title: "From Composer"))
+    check(app.externalChangeToken() != before, "another connection's write changes the token")
+}
+
 print("\n\(passed) checks passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
