@@ -3,6 +3,7 @@
 import CortexDomain
 import CortexMarkdown
 import CortexPublish
+import CortexServer
 import CortexStore
 import CortexWriting
 import Foundation
@@ -31,8 +32,12 @@ Propose (for agents: nothing changes until a person accepts it in the app)
   propose update <id> [--title T] [--body B] [--field key=value]… [--tag t]…
   propose revision <manuscript-id> --body-file revised.md [--title T]
   propose --json-file proposal.json            (use - for stdin)
-      all: --rationale "why" --agent NAME  (or set CORTEX_AGENT)
-  proposals [--status pending|accepted|rejected|all]
+      all: --rationale "why" --agent NAME  (or set CORTEX_AGENT)  [--request <request-id>]
+  proposals [--status pending|accepted|rejected|all] [--request <id>]
+Agent requests (asked from the app's command bar, with the person's current context)
+  requests [--status open|answered|closed|all]
+  request <id>                             Instruction, workspace, dossier and selected records
+  request done <id> [--note "summary"]     Mark answered once your proposals are in
 
 Write (refused when CORTEX_AGENT is set)
   capture <text…>                          Quick capture (e.g. "theory: Agency theory #firm")
@@ -46,6 +51,16 @@ Output
   export <folder>                          Everything as Obsidian Markdown (private workspace; not for publishing)
   render <manuscript-id> [--html file] [--markdown file]   Manuscript with citations and bibliography
   publication issues|preview|status <manuscript-id>      Read-only; publishing happens in the app
+  receipts <manuscript-id>                 Convergency receipts that confirmed each published revision
+Web Composer (authenticated local API; see docs/API.md)
+  serve [--port 4310] [--allow-host host:port]   Run the API and the web Composer on 127.0.0.1
+  composer link [--mode m] [--text t] [--open id] [--article id]   A Composer URL with a one-time pairing code
+  composer sessions | composer revoke <id|all>     Paired browsers
+
+Convergency (the public site; n8n carries payloads, Convergency confirms them)
+  convergency config [--status-url URL] [--public-url URL]   Show or set where status and articles are read
+  convergency reconcile [manuscript-id]    Confirm deliveries still waiting for Convergency
+  convergency import                       Import public articles as publication records (no duplicates)
 
 Ids may be shortened to any unique prefix. Database: $CORTEX_DB or ~/Library/Application Support/Cortex/cortex.sqlite
 """
@@ -106,6 +121,15 @@ func requireHuman(_ command: String) {
 guard let command = positional.first, !flag("help") || positional.count > 0 else { print(usage); exit(0) }
 let rest = Array(positional.dropFirst())
 
+/// Runs async work from this synchronous script.
+func blocking<T>(_ work: @escaping () async throws -> T) throws -> T {
+    var result: Result<T, Error>?
+    let done = DispatchSemaphore(value: 0)
+    Task { do { result = .success(try await work()) } catch { result = .failure(error) }; done.signal() }
+    done.wait()
+    return try result!.get()
+}
+
 /// Small views of records for JSON output.
 struct Ref: Encodable {
     let id: String, kind: String, title: String, status: String, verified: Bool, origin: String
@@ -147,6 +171,9 @@ do {
 
     func submit(_ p: Proposal) throws {
         let saved = try store.propose(p)
+        if let r = saved.requestID, let req = try store.agentRequest(r), req.status == .open {
+            try store.setAgentRequest(r, status: .answered, agent: saved.agent)
+        }
         if json { print(jsonString(["proposal_id": saved.id, "status": saved.status.rawValue])) }
         else { print("Proposal \(saved.id.prefix(8)) (\(saved.action.title)) is waiting for review in CORTEX.") }
     }
@@ -309,12 +336,16 @@ do {
     case "propose":
         guard let agentName = agent, !agentName.isEmpty else { fail("Proposals need an agent name: --agent NAME or CORTEX_AGENT.") }
         let rationale = opt("rationale") ?? ""
+        let requestID = try opt("request").map { r -> String in
+            guard let req = try store.agentRequest(r) else { fail("no agent request \(r)") }
+            return req.id
+        }
         if let file = opt("json-file") {
             let data = file == "-" ? FileHandle.standardInput.readDataToEndOfFile() : try Data(contentsOf: URL(fileURLWithPath: file))
             struct Input: Decodable { let action: Proposal.Action; let target_id: String?; let payload: ProposalPayload; let rationale: String? }
             let input = try JSONDecoder().decode(Input.self, from: data)
             try submit(Proposal(agent: agentName, action: input.action, targetID: try input.target_id.map { try resolve($0).id },
-                                payload: input.payload, rationale: input.rationale ?? rationale))
+                                payload: input.payload, rationale: input.rationale ?? rationale, requestID: requestID))
             break
         }
         guard let sub = rest.first else { fail("propose note|evidence|link|update|revision …") }
@@ -330,7 +361,7 @@ do {
                                 payload: ProposalPayload(kind: kindOption()?.rawValue ?? "note", title: title, body: opt("body"),
                                                          fields: fieldsOption(), tags: options["tag"], epistemic: opt("epistemic"),
                                                          links: links.isEmpty ? nil : links),
-                                rationale: rationale))
+                                rationale: rationale, requestID: requestID))
         case "evidence", "link":
             guard args.count >= 2 else { fail("propose \(sub) <from-id> <to-id> --relation r") }
             let from = try resolve(args[0]), to = try resolve(args[1])
@@ -338,25 +369,26 @@ do {
                                 payload: ProposalPayload(from: from.id, to: to.id,
                                                          relation: opt("relation") ?? (sub == "evidence" ? "supports" : "related"),
                                                          strength: opt("strength"), locator: opt("locator"), note: opt("note")),
-                                rationale: rationale))
+                                rationale: rationale, requestID: requestID))
         case "update":
             let target = try resolve(args.first)
             try submit(Proposal(agent: agentName, action: .updateRecord, targetID: target.id,
                                 payload: ProposalPayload(title: opt("title"), body: opt("body"), fields: fieldsOption(),
                                                          tags: options["tag"], epistemic: opt("epistemic")),
-                                rationale: rationale))
+                                rationale: rationale, requestID: requestID))
         case "revision":
             let target = try resolve(args.first)
             let body = try opt("body-file").map { try String(contentsOfFile: $0, encoding: .utf8) } ?? opt("body")
             try submit(Proposal(agent: agentName, action: .reviseManuscript, targetID: target.id,
-                                payload: ProposalPayload(title: opt("title"), body: body), rationale: rationale))
+                                payload: ProposalPayload(title: opt("title"), body: body), rationale: rationale, requestID: requestID))
         default:
             fail("unknown proposal type \(sub)")
         }
 
     case "proposals":
         let status = opt("status") ?? "pending"
-        let list = try store.proposals(status: status == "all" ? nil : Proposal.Status(rawValue: status))
+        var list = try store.proposals(status: status == "all" ? nil : Proposal.Status(rawValue: status))
+        if let r = opt("request") { list = list.filter { $0.requestID.map { $0.hasPrefix(r) } ?? false } }
         if json { print(jsonString(list)); break }
         for p in list {
             print("\(p.id.prefix(8))  \(p.status.rawValue)  \(p.action.title)  by \(p.agent)  \(p.payload.title ?? p.targetID ?? "")  — \(p.rationale)")
@@ -468,6 +500,121 @@ do {
             }
         default:
             fail("publication issues|preview|status <manuscript-id>")
+        }
+
+    // MARK: Agent requests
+    case "requests":
+        let status = opt("status") ?? "open"
+        let list = try store.agentRequests(status: status == "all" ? nil : AgentRequest.Status(rawValue: status))
+        if json { print(jsonString(list)); break }
+        for r in list {
+            print("\(r.id.prefix(8))  \(r.status.rawValue)  \(r.context.workspace)  \(r.context.selection.count) selected  — \(r.instruction)")
+        }
+        if list.isEmpty { print("No \(status) requests.") }
+
+    case "request":
+        if rest.first == "done" {
+            guard let id = rest.dropFirst().first, let r = try store.agentRequest(id) else { fail("request done <id> [--note text]") }
+            try store.setAgentRequest(r.id, status: .answered, agent: agent ?? "", note: opt("note"))
+            print(json ? jsonString(["request_id": r.id, "status": "answered"]) : "Request \(r.id.prefix(8)) marked answered.")
+            break
+        }
+        guard let id = rest.first, let r = try store.agentRequest(id) else { fail("request <id>") }
+        let records = try store.records(ids: r.context.selection.map(\.id) + (r.context.dossier.map { [$0.id] } ?? []))
+        if json {
+            struct Out: Encodable { let request: AgentRequest; let records: [Record]; let proposals: [Proposal] }
+            print(jsonString(Out(request: r, records: records, proposals: try store.proposals(requestID: r.id))))
+            break
+        }
+        print("Request \(r.id)  (\(r.status.rawValue), \(r.createdAt.formatted()))\n\n\(r.instruction)\n")
+        print("Workspace: \(r.context.workspace)\(r.context.view.isEmpty ? "" : " · \(r.context.view)")")
+        if let d = r.context.dossier { print("Dossier: \(d.title)  (\(d.id))") }
+        if !r.context.trail.isEmpty { print("Path: " + r.context.trail.map(\.title).joined(separator: " › ")) }
+        print("Selected:")
+        r.context.selection.forEach { print("  \($0.id)  [\($0.kind)] \($0.title)") }
+        print("\nAnswer with `cortex propose … --request \(r.id.prefix(8))`; nothing changes until the person accepts.")
+
+    // MARK: Convergency
+    case "receipts":
+        let m = try resolve(rest.first)
+        let list = try store.receipts(of: m.id)
+        if json { print(jsonString(list)); break }
+        for r in list {
+            print("r\(r.revision)  \(r.receiptID)  \(r.status)  persisted \(r.persisted ? "yes" : "unverified")  via \(r.via)  \(r.url)")
+        }
+        if list.isEmpty { print("No receipts. A manuscript has receipts once Convergency confirms storing it.") }
+
+    case "serve":
+        requireHuman("serve")
+        let port = opt("port").flatMap { UInt16($0) } ?? ComposerLinks.port(store)
+        let host = try ComposerHost(databasePath: try RecordStore.defaultPath(), port: port, extraHosts: options["allow-host"] ?? [])
+        if ComposerLinks.webRoot() == nil { print("Note: the web Composer's files were not found; only the API is served.") }
+        host.start { error in
+            if let error { FileHandle.standardError.write("Could not listen on 127.0.0.1:\(port): \(error)\n".data(using: .utf8)!); exit(1) }
+        }
+        try store.setSetting(ComposerLinks.portSetting, opt("port") == nil ? nil : String(port))
+        print("CORTEX API and web Composer on http://127.0.0.1:\(port)/composer/")
+        print("Pair a browser (link valid 5 minutes, once): \(try ComposerLinks.url(store: store))")
+        dispatchMain()
+
+    case "composer":
+        switch rest.first ?? "link" {
+        case "link":
+            requireHuman("composer link")
+            var ctx: [(String, String)] = []
+            for k in ["mode", "text", "title", "url", "open", "article", "file"] { if let v = opt(k) { ctx.append((k, v)) } }
+            print(try ComposerLinks.url(store: store, context: ctx).absoluteString)
+        case "sessions":
+            let list = APIAuth(store: store).sessions()
+            if json {
+                struct S: Encodable { let id: String, name: String, created_at: Date, last_used_at: Date? }
+                print(jsonString(list.map { S(id: $0.id, name: $0.name, created_at: $0.createdAt, last_used_at: $0.lastUsedAt) }))
+            } else if list.isEmpty {
+                print("No paired browsers.")
+            } else {
+                for s in list { print("\(s.id)  \(s.name)  paired \(s.createdAt.formatted())" + (s.lastUsedAt.map { "  last used \($0.formatted())" } ?? "")) }
+            }
+        case "revoke":
+            requireHuman("composer revoke")
+            guard rest.count > 1 else { fail("usage: cortex composer revoke <session-id|all>") }
+            print(try APIAuth(store: store).revoke(rest[1]) ? "Revoked." : "No such session.")
+        default:
+            fail("usage: cortex composer link|sessions|revoke")
+        }
+
+    case "convergency":
+        var config = ConvergencyConfig.load(from: store)
+        switch rest.first ?? "config" {
+        case "config":
+            if opt("status-url") != nil || opt("public-url") != nil {
+                requireHuman("convergency config")
+                if let u = opt("status-url") { config.statusBaseURL = u }
+                if let u = opt("public-url") { config.publicBaseURL = u }
+                try config.save(to: store)
+            }
+            let token = Keychain.get(account: ConvergencyConfig.keychainAccount) != nil
+            if json { print(jsonString(["status_url": config.statusBaseURL, "public_url": config.publicBaseURL,
+                                        "status_token": token ? "set" : "missing"])); break }
+            print("Status URL: \(config.statusBaseURL.isEmpty ? "(not set)" : config.statusBaseURL)\(config.statusURL == nil && !config.statusBaseURL.isEmpty ? "  (refused: use HTTPS, or HTTP on this Mac)" : "")")
+            print("Public URL: \(config.publicBaseURL.isEmpty ? "(not set)" : config.publicBaseURL)")
+            print("Status token: \(token ? "in the Keychain" : "missing (add it in the app's Publishing Settings)")")
+        case "reconcile":
+            requireHuman("convergency reconcile")
+            let reconciler = Reconciler(store: store)
+            let one = rest.count > 1 ? try resolve(rest[1]).id : nil
+            let outcomes = try blocking(one != nil ? { [try await reconciler.reconcile(one!)] }
+                                                     : { try await reconciler.reconcileAll() })
+            if json { print(jsonString(outcomes.map { ["record_id": $0.recordID, "state": $0.state.rawValue, "message": $0.message] })); break }
+            outcomes.forEach { print("\($0.recordID.prefix(8))  \($0.state.rawValue)  \($0.message)") }
+            if outcomes.isEmpty { print("Nothing is waiting for confirmation.") }
+        case "import":
+            requireHuman("convergency import")
+            let o = try blocking { try await Reconciler(store: store).importPublicArticles() }
+            if json { print(jsonString(["created": o.created, "updated": o.updated, "demonstration": o.demonstration,
+                                        "linked_to_manuscripts": o.linkedToManuscripts])); break }
+            print("Imported public articles: \(o.created) new, \(o.updated) updated, \(o.demonstration) demonstration, \(o.linkedToManuscripts) linked to manuscripts.")
+        default:
+            fail("convergency config|reconcile|import")
         }
 
     case "help", "-h":

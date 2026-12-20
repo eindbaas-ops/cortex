@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Builds CORTEX in release mode and wraps it in a signed (ad-hoc) macOS .app bundle.
-#   scripts/bundle.sh            -> build/Cortex.app
+#   scripts/bundle.sh            -> build/Cortex.app (with the web Composer in Contents/Resources/composer)
 #   scripts/bundle.sh --install  -> also copies it to ~/Applications and links the `cortex` CLI into ~/.local/bin
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="2.0.0"
+VERSION="3.0.0"
 swift build -c release --product CortexApp
 swift build -c release --product cortex
 BIN="$(swift build -c release --show-bin-path)"
@@ -15,6 +15,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/CortexApp" "$APP/Contents/MacOS/Cortex"
 cp "$BIN/cortex" "$APP/Contents/Resources/cortex"
+# The web Composer, served by the app (and `cortex serve`) on 127.0.0.1.
+cp -R web/composer "$APP/Contents/Resources/composer"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -38,6 +40,7 @@ PLIST
 
 codesign --force --deep --sign - "$APP" >/dev/null
 echo "Built $APP"
+
 
 if [[ "${1:-}" == "--install" ]]; then
   mkdir -p "$HOME/Applications" "$HOME/.local/bin"

@@ -1,25 +1,44 @@
+/// A channel from menus and toolbars to the manuscript text view.
+@MainActor
+public final class StudioCommands {
+    public var insert: ((String) -> Void)?
+    public var scrollTo: ((Int) -> Void)?
+    public var selectedText: (() -> String)?
+    public init() {}
+}
+
 import AppKit
 import SwiftUI
 
 /// The long-form editor: an NSTextView with a serif face, a comfortable measure that stays
 /// centred as the window widens, and light Markdown styling (headings, emphasis markers,
 /// citations, private comments) that never changes the text itself.
-struct ManuscriptTextView: NSViewRepresentable {
+public struct ManuscriptTextView: NSViewRepresentable {
     @Binding var text: String
     var commands: StudioCommands
     var fontSize: CGFloat = 18
+    var measure: CGFloat = 660
     var onSelectionChange: ((Int) -> Void)?
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    public init(text: Binding<String>, commands: StudioCommands, fontSize: CGFloat = 18, measure: CGFloat = 660,
+                onSelectionChange: ((Int) -> Void)? = nil) {
+        _text = text
+        self.commands = commands
+        self.fontSize = fontSize
+        self.measure = measure
+        self.onSelectionChange = onSelectionChange
+    }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    public func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    public func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
 
         let textView = MeasureTextView()
-        textView.measure = 660
+        textView.measure = measure
         textView.isRichText = false
         textView.allowsUndo = true
         textView.isAutomaticQuoteSubstitutionEnabled = true
@@ -63,7 +82,7 @@ struct ManuscriptTextView: NSViewRepresentable {
         return scroll
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    public func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let tv = context.coordinator.textView, tv.string != text else { return }
         // External change (restore, agent revision accepted, conflict resolution).
@@ -73,7 +92,7 @@ struct ManuscriptTextView: NSViewRepresentable {
         tv.setSelectedRange(NSRange(location: min(selection.location, (text as NSString).length), length: 0))
     }
 
-    final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
+    public final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         var parent: ManuscriptTextView
         weak var textView: NSTextView?
 
@@ -90,17 +109,17 @@ struct ManuscriptTextView: NSViewRepresentable {
             [.font: Theme.serifNSFont(size: parent.fontSize), .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph]
         }
 
-        func textDidChange(_ notification: Notification) {
+        public func textDidChange(_ notification: Notification) {
             guard let tv = textView else { return }
             parent.text = tv.string
         }
 
-        func textViewDidChangeSelection(_ notification: Notification) {
+        public func textViewDidChangeSelection(_ notification: Notification) {
             guard let tv = textView else { return }
             parent.onSelectionChange?(tv.selectedRange().location)
         }
 
-        func textStorage(_ storage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+        public func textStorage(_ storage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                          range editedRange: NSRange, changeInLength delta: Int) {
             guard editedMask.contains(.editedCharacters) else { return }
             let ns = storage.string as NSString

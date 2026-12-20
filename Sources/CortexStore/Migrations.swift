@@ -20,6 +20,7 @@ extension RecordStore {
         try db.transaction {
             if version < 1 { try migrateToV1() }
             if version < 2 { try migrateToV2() }
+            if version < 3 { try migrateToV3() }
             try db.execute("PRAGMA user_version = \(Self.schemaVersion)")
         }
     }
@@ -67,6 +68,43 @@ extension RecordStore {
     }
 
     /// CORTEX 2.0: evidence model, revision history, attachments, agent proposals, publishing.
+    /// v3: publication receipts and confirmation, agent requests. Adds tables and nullable
+    /// columns only; no existing row changes.
+    private func migrateToV3() throws {
+        try db.executeScript("""
+        CREATE TABLE publication_receipts (
+            receipt_id TEXT PRIMARY KEY,
+            record_id TEXT NOT NULL,
+            article_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            payload_sha256 TEXT NOT NULL,
+            status TEXT NOT NULL,
+            url TEXT NOT NULL DEFAULT '',
+            received_at TEXT NOT NULL DEFAULT '',
+            persisted INTEGER NOT NULL DEFAULT 0,
+            via TEXT NOT NULL DEFAULT '',
+            confirmed_at REAL NOT NULL
+        );
+        CREATE INDEX publication_receipts_record ON publication_receipts(record_id, revision DESC);
+        ALTER TABLE publications ADD COLUMN pending_key TEXT;
+        ALTER TABLE publications ADD COLUMN pending_sha TEXT;
+        ALTER TABLE publications ADD COLUMN pending_revision INTEGER;
+        ALTER TABLE publications ADD COLUMN pending_since REAL;
+        CREATE TABLE agent_requests (
+            id TEXT PRIMARY KEY,
+            instruction TEXT NOT NULL,
+            context TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open',
+            agent TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            closed_at REAL
+        );
+        CREATE INDEX agent_requests_status ON agent_requests(status, created_at DESC);
+        ALTER TABLE proposals ADD COLUMN request_id TEXT;
+        """)
+    }
+
     private func migrateToV2() throws {
         try db.executeScript("""
         ALTER TABLE records ADD COLUMN version INTEGER NOT NULL DEFAULT 1;

@@ -69,6 +69,30 @@ The editor supports Markdown with Pandoc citations (`[@coase1937nature, p. 390]`
 (`![Caption](attachment:<id>)`, images attached to the manuscript), `[[record links]]` and
 `%% private notes %%` that never leave CORTEX. Export goes to Markdown or to publication-ready HTML.
 
+### Composer (web)
+
+A writing and capture surface that runs in the browser, on a laptop or a phone on the same machine's
+network setup, and installs as an app (PWA). It is served by CORTEX itself on `http://127.0.0.1:4310`
+and uses the same database: there is no second store.
+
+- **Open it** with ⌃⌥N from anywhere (quick capture), File ▸ Open Web Composer (⇧⌘O), Capture
+  (⇧⌘N), or "Open in Web Composer" on any record. Each opens with a one-time pairing link.
+- **Modes**: Capture (quick-capture syntax), Source (bibliographic fields, quotations; saved
+  unverified), Dialogue (ask a research agent; answers arrive as proposals you accept), Concept and
+  Long-form (outline, preview with citations and bibliography, checkpoints, history and restore).
+- **Beside the text**: related records, citation search (only sources stored in CORTEX), connections and
+  proposals, and a canvas of the record's neighbourhood.
+- **Never loses text**: every keystroke goes to an offline draft in the browser first and is saved to
+  CORTEX about a second later. Saves carry the record's version, so an edit made elsewhere shows
+  *Use theirs* / *Keep mine* instead of being overwritten.
+- **Browser extension** (`extensions/cortex-capture`, load it unpacked in Chrome, Edge or Brave): the
+  toolbar button or right-click menu sends the page, a link or a selection to Composer as a source.
+- **Convergency** adds a private `editorial_url` to its authenticated article status when
+  `CORTEX_COMPOSER_URL` is set, so an article opens straight at its manuscript.
+
+The API and its security rules are in [docs/API.md](docs/API.md). The native Writing Studio stays until
+Composer has matched it.
+
 ### Publications
 
 Draft → Review → Approved → Published → Revised.
@@ -83,8 +107,16 @@ Draft → Review → Approved → Published → Revised.
 - **Dry run** (the default) writes the payload to `Outbox/`. **Live** posts it to your n8n webhook with
   the credential from the macOS Keychain, over HTTPS only (plain HTTP is allowed only for localhost).
   Network errors, 429 and 5xx are retried with backoff, and an article is never delivered twice.
+- **Delivered means stored by Convergency.** n8n's reply only marks a delivery as *awaiting
+  confirmation*. CORTEX then asks Convergency's read-only status route (with its own token) whether that
+  exact revision and payload hash were persisted, and records a receipt. "Check with Convergency" on the
+  manuscript, `cortex convergency reconcile`, and the Publishing Settings button do this on demand.
+- **Public articles** can be imported as publication records (`cortex convergency import`), matched by
+  article id so nothing is duplicated; demonstration content stays marked as such.
 - To try the whole flow locally: `python3 scripts/mock-n8n.py --token test-token`, then set
-  `http://localhost:5678/webhook/cortex` as the webhook URL in Publishing Settings.
+  `http://localhost:5678/webhook/cortex` as the webhook URL in Publishing Settings. With
+  `--forward <convergency-ingest-url>` the stand-in relays to Convergency like the real workflow in
+  `docs/n8n/cortex-to-convergency.json`.
 
 ### Safety nets
 
@@ -113,11 +145,23 @@ Importing again updates records instead of duplicating them.
 `vault/`, `*.bib`, `*.pdf` and databases. Your research lives in the database under
 `~/Library/Application Support/Cortex`, not in the source tree.
 
+### Grid, gallery and board views
+
+Every record workspace can switch to a **Grid** (⌃⌘3): editable cells, choose and order fields,
+filter, sort and group, linked-record pickers, and saved views. **Gallery** and **Board** (drag a card
+to change its status) use the same views. **Bulk edit** shows exactly what will change before applying
+it in one step, and every change lands in the records' history.
+
 ## Agents
 
 The `cortex` CLI is the integration surface for agents: search, retrieve dossiers and sources,
 summarise, find duplicates, and propose notes, evidence, links and manuscript revisions. All of it
 returns JSON, and agents only ever propose. See [docs/AGENTS.md](docs/AGENTS.md) for the contract.
+
+**Ask an Agent** (⌘J in the app, or Composer's Links & agents tab) records a request with what you are
+looking at: the workspace, dossier and selected records. If you set an agent command, CORTEX starts it;
+otherwise an agent picks requests up with `cortex requests`. Its proposals appear next to the records
+they affect, with the agent's reasoning, for you to accept or reject.
 
 ```bash
 cortex search "transaction costs kind:theory" --json
@@ -133,8 +177,12 @@ CortexStore     SQLite + FTS5: migrations, optimistic concurrency, history, atta
                 proposals, evidence and dossier queries, publication state, fixtures
 CortexMarkdown  Obsidian export/import, Notion importer, BibTeX importer
 CortexWriting   Citations, bibliography, safe Markdown→HTML, manuscript renderer, outline, diff
-CortexPublish   Publication service (checks, approval), versioned payload, n8n publisher, Keychain
-CortexApp       SwiftUI app
+CortexPublish   Publication service (checks, approval), versioned payload, n8n publisher, Keychain,
+                Convergency status client and reconciliation
+CortexCanvas    Knowledge Atlas layout and exploration
+CortexServer    Private HTTP API for the web Composer (loopback, pairing, sessions)
+CortexApp       SwiftUI app (also hosts the API)
+web/composer    The web Composer (plain HTML, CSS and JavaScript; installable)
 cortex          CLI for people, scripts and agents
 CortexSelfTest  Executable test suite
 ```
@@ -142,7 +190,7 @@ CortexSelfTest  Executable test suite
 - There is **one record table plus kinds**. This is what lets anything be captured first and associated
   later. Kind-specific data lives in a `fields` JSON column, defined per kind in `RecordKind.fields`.
   Adding a kind needs no migration.
-- **Schema changes** go through `PRAGMA user_version` steps in `Migrations.swift` (currently v2), with a
+- **Schema changes** go through `PRAGMA user_version` steps in `Migrations.swift` (currently v3), with a
   backup taken first.
 - **SQLite rather than SwiftData.** SwiftData's macros need full Xcode, whereas raw SQLite gives FTS5,
   explicit migrations and a file the CLI and agents can open too.
@@ -156,4 +204,7 @@ exists today.
 - Citation formatting is a single APA-like author-date style.
 - The Notion importer reads the Markdown export, not the Notion API.
 - Live publishing has been tested against the local mock, not yet a real n8n instance.
-- There's no system-wide capture hotkey (use the menu-bar icon) and no app icon.
+- There's no app icon.
+- The web Composer runs on this Mac (127.0.0.1). Using it from a phone needs the hosted API in
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), which does not exist yet.
+- The browser extension is loaded unpacked; it is not in a store.

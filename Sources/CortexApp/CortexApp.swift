@@ -16,6 +16,7 @@ struct CortexApp: App {
     @State private var model: AppModel = {
         let m = AppModel.live()
         AppModelHolder.shared = m
+        WebComposer.shared.start(store: m.store)
         return m
     }()
 
@@ -31,8 +32,12 @@ struct CortexApp: App {
         .defaultSize(width: 1440, height: 900)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Capture…") { model.showCapture = true }
+                Button("Capture…") { model.capture() }
                     .keyboardShortcut("k", modifiers: .command)
+                Button("Capture Here…") { model.showCapture = true }
+                    .keyboardShortcut("k", modifiers: [.command, .shift])
+                Button("Open Web Composer") { WebComposer.shared.open(store: model.store) }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("New Record") { model.newRecord() }
                     .keyboardShortcut("n", modifiers: .command)
                 Button("New Manuscript") { model.newManuscript() }
@@ -65,6 +70,9 @@ struct CortexApp: App {
                 Button("All Records") { model.selection = .all }.keyboardShortcut("0", modifiers: .command)
             }
             CommandGroup(before: .sidebar) {
+                Button("Ask an Agent…") { model.showAgentSheet = true }
+                    .keyboardShortcut("j", modifiers: .command)
+                Divider()
                 Button("Overview") { model.setPresentation(.overview, for: model.workspace) }
                     .keyboardShortcut("1", modifiers: [.command, .control])
                 Button("List") { model.setPresentation(.list, for: model.workspace) }

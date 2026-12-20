@@ -45,7 +45,11 @@ public struct PublisherConfig: Codable, Hashable, Sendable {
 
 /// Credentials for the publishing webhook, in the login Keychain.
 public enum Keychain {
-    public static let service = "local.cortex.publishing"
+    /// Test builds (bundle id ending in `.test`) keep their credentials apart from the real ones.
+    public static var service: String {
+        if let s = ProcessInfo.processInfo.environment["CORTEX_KEYCHAIN_SERVICE"], !s.isEmpty { return s }
+        return Bundle.main.bundleIdentifier?.hasSuffix(".test") == true ? "local.cortex.publishing.test" : "local.cortex.publishing"
+    }
 
     public static func set(_ secret: String, account: String = "n8n") throws {
         delete(account: account)
@@ -100,7 +104,10 @@ public struct URLSessionTransport: HTTPTransport {
 public struct PublishResult: Sendable {
     public enum Outcome: Sendable, Equatable {
         case dryRun(URL)
+        /// Convergency confirmed it stored this revision.
         case published(url: String?)
+        /// n8n accepted it, but Convergency has not (yet) confirmed storing it.
+        case awaitingConfirmation(String)
         case alreadyPublished
     }
     public var outcome: Outcome
@@ -115,16 +122,51 @@ public struct PublishResult: Sendable {
 ///   key that already succeeded is never sent again.
 /// - Retries network errors, 429 and 5xx with exponential backoff; other 4xx fail at once.
 public final class Publisher {
+    /// After n8n answers 2xx: the publication counts as Published only when Convergency confirms it.
+    /// 1. With a status client: ask Convergency for the receipt of this idempotency key (`persisted`).
+    /// 2. Otherwise: accept a Convergency receipt passed back by n8n, if it matches exactly.
+    /// 3. Otherwise: record the delivery as awaiting confirmation; `Reconciler` settles it later.
+    func settle(_ id: RecordID, prepared: PreparedPublication, response data: Data, status: Int, attempt: Int) async throws -> PublishResult {
+        let p = prepared.payload
+        let reconciler = Reconciler(store: store, client: convergency)
+        let forwarded = ConvergencyReceipt.parse(data)
+        func confirm(_ r: ConvergencyReceipt, persisted: Bool, via: String) throws -> PublishResult {
+            try reconciler.confirm(id, receipt: r, persisted: persisted, via: via, title: p.title, slug: p.slug,
+                                   abstract: p.abstract, idempotencyKey: p.idempotencyKey)
+            return PublishResult(outcome: .published(url: r.url), revision: p.revision, attempts: attempt)
+        }
+        try store.markAwaitingConfirmation(id, revisionNumber: p.revision, idempotencyKey: p.idempotencyKey, sha256: prepared.sha256)
+        try store.addPublicationEvent(PublicationEvent(recordID: id, revisionNumber: p.revision, action: "delivered", mode: config.mode.rawValue,
+                                                       idempotencyKey: p.idempotencyKey, payloadSHA256: prepared.sha256,
+                                                       httpStatus: status, message: forwarded.map { "n8n returned Convergency receipt \($0.receiptID)" }
+                                                           ?? "n8n accepted the request; waiting for Convergency to confirm."))
+        if convergency.canCheckStatus {
+            if let r = try? await convergency.status(idempotencyKey: p.idempotencyKey),
+               r.matches(articleID: p.articleID, revision: p.revision, sha256: prepared.sha256), r.persisted == true {
+                return try confirm(r, persisted: true, via: "status endpoint")
+            }
+        } else if let r = forwarded, r.matches(articleID: p.articleID, revision: p.revision, sha256: prepared.sha256) {
+            return try confirm(r, persisted: false, via: "n8n response")
+        }
+        return PublishResult(outcome: .awaitingConfirmation(
+            "n8n accepted revision \(p.revision), but Convergency has not confirmed storing it yet. It stays Approved until it does; check again with Reconcile."),
+                             revision: p.revision, attempts: attempt)
+    }
+
     public let store: RecordStore
     public var config: PublisherConfig
     public var transport: HTTPTransport
     public var secret: () -> String?
     public var sleep: (Double) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }
     public var outbox: URL
+    /// Confirms with Convergency itself. Without a status URL and token, only a matching receipt
+    /// passed back by n8n can confirm a publication.
+    public var convergency: ConvergencyClient
 
     public init(store: RecordStore, config: PublisherConfig? = nil, transport: HTTPTransport = URLSessionTransport(),
-                secret: @escaping () -> String? = { Keychain.get() }) {
+                secret: @escaping () -> String? = { Keychain.get() }, convergency: ConvergencyClient? = nil) {
         self.store = store
+        self.convergency = convergency ?? ConvergencyClient(config: .load(from: store), transport: transport)
         self.config = config ?? PublisherConfig.load(from: store)
         self.transport = transport
         self.secret = secret
@@ -180,10 +222,8 @@ public final class Publisher {
                     let body = String(data: data.prefix(500), encoding: .utf8) ?? ""
                     switch response.statusCode {
                     case 200..<300:
-                        let url = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["url"] as? String
-                        try store.markPublished(id, revisionNumber: p.revision, publicURL: url)
-                        try event("published", status: response.statusCode, url.map { "Live at \($0)" } ?? "Accepted by endpoint")
-                        return PublishResult(outcome: .published(url: url), revision: p.revision, attempts: attempt)
+                        return try await settle(id, prepared: prepared, response: data, status: response.statusCode,
+                                                attempt: attempt)
                     case 429, 500..<600:
                         lastError = "HTTP \(response.statusCode) \(body)"
                     default:

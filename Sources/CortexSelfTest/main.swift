@@ -1,6 +1,7 @@
 // Executable test suite. XCTest/Swift Testing ship with Xcode, not the Command Line Tools,
 // so CORTEX tests itself: `swift run CortexSelfTest`. Exit code 1 on any failure.
 import CortexCanvas
+import CortexServer
 import CortexDomain
 import CortexMarkdown
 import CortexPublish
@@ -454,6 +455,55 @@ final class MockTransport: HTTPTransport, @unchecked Sendable {
     }
 }
 
+/// n8n in front of Convergency. POSTs are "stored" (keyed by idempotency key) and answered with an
+/// acknowledgement, or with Convergency's receipt when `forwardReceipts`. GETs answer the status
+/// routes and the public article list.
+final class ConvergencyMock: HTTPTransport, @unchecked Sendable {
+    var failFirst: [Int]
+    var forwardReceipts: Bool
+    var tamper: Bool
+    var posts: [URLRequest] = []
+    var gets: [URLRequest] = []
+    var stored: [String: [String: Any]] = [:]
+    var publicArticles: [(id: String, slug: String, revision: Int, demo: Bool)] = []
+    init(failFirst: [Int] = [], forwardReceipts: Bool = false, tamper: Bool = false) {
+        self.failFirst = failFirst
+        self.forwardReceipts = forwardReceipts
+        self.tamper = tamper
+    }
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        func reply(_ code: Int, _ obj: Any) -> (Data, HTTPURLResponse) {
+            (try! JSONSerialization.data(withJSONObject: obj),
+             HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!)
+        }
+        if request.httpMethod == "POST" {
+            posts.append(request)
+            if !failFirst.isEmpty { return reply(failFirst.removeFirst(), ["error": "busy"]) }
+            let body = request.httpBody!
+            let p = try JSONSerialization.jsonObject(with: body) as! [String: Any]
+            let key = request.value(forHTTPHeaderField: "Idempotency-Key")!
+            let receipt: [String: Any] = ["receipt_id": "rcpt_" + String(repeating: "a", count: 24), "schema": "cortex.publication/v1",
+                                          "subject": p["article_id"]!, "revision": p["revision"]!,
+                                          "payload_sha256": tamper ? "0000" : sha256Hex(body), "status": "published",
+                                          "url": "https://site.example/journal/\(p["slug"]!)", "received_at": "2026-12-20T10:00:00Z"]
+            stored[key] = receipt
+            return forwardReceipts ? reply(201, receipt) : reply(200, ["ok": true, "executionId": "n8n-1"])
+        }
+        gets.append(request)
+        let url = request.url!
+        if url.path.hasSuffix("/api/articles") {
+            return reply(200, ["articles": publicArticles.map {
+                ["id": $0.id, "slug": $0.slug, "title": $0.slug, "abstract": "", "revision": $0.revision,
+                 "first_published_at": "2026-12-01T00:00:00Z", "demonstration": $0.demo, "url": "/journal/\($0.slug)"] as [String: Any]
+            }])
+        }
+        let key = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "idempotency_key" }?.value ?? ""
+        guard var r = stored[key] else { return reply(404, ["error": "not_found"]) }
+        r["persisted"] = true
+        return reply(200, r)
+    }
+}
+
 func runAsync(_ work: @escaping () async throws -> Void) throws {
     var failure: Error?
     let done = DispatchSemaphore(value: 0)
@@ -482,24 +532,47 @@ test("publishing: dry run, explicit hash, retries and idempotency") {
         var live = PublisherConfig()
         live.mode = .live
         live.endpoint = "https://n8n.example/webhook/cortex"
-        let transport = MockTransport([503, 429, 200])
-        let pub = Publisher(store: store, config: live, transport: transport, secret: { "s3cret" })
+        // n8n that only acknowledges, in front of a Convergency that stores what it receives.
+        let net = ConvergencyMock(failFirst: [503, 429])
+        let noStatus = ConvergencyClient(config: ConvergencyConfig(), transport: net, token: { nil })
+        let pub = Publisher(store: store, config: live, transport: net, secret: { "s3cret" }, convergency: noStatus)
         pub.sleep = { _ in }
         do {
             _ = try await pub.publish(id, confirmedSHA256: "not-what-was-previewed")
             check(false, "hash mismatch must refuse")
         } catch PublicationError.changedSincePreview {}
-        check(transport.requests.isEmpty, "nothing sent without matching approval")
+        check(net.posts.isEmpty, "nothing sent without matching approval")
         let result = try await pub.publish(id, confirmedSHA256: prepared.sha256)
-        check(result.attempts == 3 && result.outcome == .published(url: "https://journal.example/make-buy-or-prompt"), "retried to success")
-        let req = transport.requests.last!
+        if case .awaitingConfirmation = result.outcome {} else { check(false, "an n8n acknowledgement alone is not publication") }
+        check(result.attempts == 3, "retried to success")
+        check(try store.record(id)?.status == Workflow.approved, "stays Approved until Convergency confirms")
+        check(try store.awaitingConfirmation().map(\.recordID) == [id], "listed as awaiting confirmation")
+        let req = net.posts.last!
         check(req.value(forHTTPHeaderField: "Authorization") == "Bearer s3cret", "auth header")
         check(req.value(forHTTPHeaderField: "Idempotency-Key") == prepared.payload.idempotencyKey, "idempotency header")
-        check(Set(transport.requests.map { $0.value(forHTTPHeaderField: "Idempotency-Key")! }).count == 1, "same key on every retry")
+        check(Set(net.posts.map { $0.value(forHTTPHeaderField: "Idempotency-Key")! }).count == 1, "same key on every retry")
         check(!String(data: req.httpBody!, encoding: .utf8)!.contains("s3cret"), "credential not in body")
+
+        // Reconcile with Convergency's status route (read-only token).
+        let status = ConvergencyClient(config: ConvergencyConfig(statusBaseURL: "https://ingest.example", publicBaseURL: "https://site.example"),
+                                       transport: net, token: { "status-token" })
+        let unknown = try await Reconciler(store: store, client: ConvergencyClient(config: status.config, transport: ConvergencyMock(), token: { "status-token" })).reconcile(id)
+        let waitingStatus = try store.record(id)?.status
+        check(unknown.state == .stillWaiting && waitingStatus == Workflow.approved, "unknown to Convergency: still waiting")
+        let settled = try await Reconciler(store: store, client: status).reconcile(id)
+        check(settled.state == .confirmed, "reconciled")
+        check(net.gets.last?.value(forHTTPHeaderField: "Authorization") == "Bearer status-token", "status call uses the status token")
         check(try store.record(id)?.status == Workflow.published, "published")
+        check(try store.awaitingConfirmation().isEmpty, "nothing left waiting")
+        let receipt = try store.receipts(of: id).first
+        check(receipt?.persisted == true && receipt?.revision == 1 && receipt?.via == "status endpoint", "receipt stored")
+        let publication = try store.publicationRecord(articleID: id)
+        check(publication?.status == Publications.live && publication?.fields["url"] == "https://site.example/journal/make-buy-or-prompt",
+              "publication record mirrors the live article")
+        check(try store.connections(of: publication!.id).contains { $0.other.id == id && $0.link.relation == .derivesFrom },
+              "publication linked to its manuscript")
         let repeatResult = try await pub.publish(id, confirmedSHA256: prepared.sha256)
-        check(repeatResult.outcome == .alreadyPublished && transport.requests.count == 3, "not sent twice")
+        check(repeatResult.outcome == .alreadyPublished && net.posts.count == 3, "not sent twice")
         check(try service.prepare(id).sha256 == prepared.sha256, "a published revision's payload stays identical")
 
         var plain = live
@@ -514,15 +587,131 @@ test("publishing: dry run, explicit hash, retries and idempotency") {
         check(try store.record(id)?.status == Workflow.revised, "editing published text starts a revision")
         try service.submitForReview(id)
         _ = try service.approve(id)
-        check(try service.prepare(id).payload.revision == 2, "next revision number")
-
+        let second = try service.prepare(id)
+        check(second.payload.revision == 2, "next revision number")
         let failing = Publisher(store: store, config: live, transport: MockTransport([400]), secret: { "s3cret" })
         do {
             _ = try await failing.publish(id, confirmedSHA256: try service.prepare(id).sha256)
             check(false, "4xx fails")
         } catch PublicationError.rejected(let status, _) { check(status == 400, "rejected status") }
         check(try store.publicationEvents(of: id).contains { $0.action == "failed" }, "failure recorded")
+
+        // A receipt passed back by n8n confirms only if it matches what was sent.
+        let lying = ConvergencyMock(forwardReceipts: true, tamper: true)
+        let r2bad = try await Publisher(store: store, config: live, transport: lying, secret: { "s3cret" },
+                                        convergency: ConvergencyClient(config: ConvergencyConfig(), transport: lying, token: { nil }))
+            .publish(id, confirmedSHA256: second.sha256)
+        if case .awaitingConfirmation = r2bad.outcome {} else { check(false, "a mismatched receipt confirms nothing") }
+        let honest = ConvergencyMock(forwardReceipts: true)
+        let r2 = try await Publisher(store: store, config: live, transport: honest, secret: { "s3cret" },
+                                     convergency: ConvergencyClient(config: ConvergencyConfig(), transport: honest, token: { nil }))
+            .publish(id, confirmedSHA256: second.sha256)
+        check(r2.outcome == .published(url: "https://site.example/journal/make-buy-or-prompt"), "matching forwarded receipt confirms")
+        let onePublication = try store.records(kind: .publication).count == 1
+        let liveRevision = try store.publicationRecord(articleID: id)?.fields["revision"]
+        check(onePublication && liveRevision == "2", "revision 2 updates the same publication record")
+
+        // Import the public article list: no duplicates, demonstration content stays marked.
+        let site = ConvergencyMock()
+        site.publicArticles = [(id, "make-buy-or-prompt", 2, false), ("demo-coordination", "coordination-without-hierarchy", 1, true)]
+        let importer = Reconciler(store: store, client: ConvergencyClient(config: status.config, transport: site, token: { nil }))
+        let first = try await importer.importPublicArticles()
+        check(first.created == 1 && first.updated == 1 && first.demonstration == 1 && first.linkedToManuscripts == 1, "import outcome")
+        let again = try await importer.importPublicArticles()
+        let publicationCount = try store.records(kind: .publication).count
+        check(again.created == 0 && publicationCount == 2, "re-import does not duplicate")
+        let demo = try store.publicationRecord(articleID: "demo-coordination")
+        check(demo?.tags.contains("demonstration") == true && demo?.fields["demonstration"] == "yes", "demonstration marked")
+
     }
+}
+
+test("grid views: filter, sort, group and saved views") {
+    let store = try RecordStore.inMemory()
+    let a = try store.save(Record(kind: .theory, title: "Transaction cost economics", status: "Applied", tags: ["firm"]))
+    let b = try store.save(Record(kind: .theory, title: "Agency theory", status: "Studying", tags: ["firm", "governance"]))
+    let c = try store.save(Record(kind: .theory, title: "Resource-based view", status: "Studying"))
+    var f = a.fields; f["originator"] = "Williamson"
+    var a2 = a; a2.fields = f; _ = try store.save(a2)
+    try store.link(b.id, to: a.id, as: .derivesFrom)
+    let engine = ViewEngine(links: { (try? store.connections(of: $0)) ?? [] })
+    let all = try store.records(kind: .theory)
+    var v = SavedView(name: "Firm", columns: ["title", "status", "f:originator", "l:derivesFrom"],
+                      filters: [.init(column: "tags", op: .equals, value: "firm")], sort: [.init(column: "title")])
+    check(engine.apply(all, v).map(\.title) == ["Agency theory", "Transaction cost economics"], "tag filter and title sort")
+    v.filters = [.init(column: "f:originator", op: .contains, value: "william")]
+    check(engine.apply(all, v).map(\.id) == [a.id], "field filter")
+    v.filters = [.init(column: "l:derivesFrom", op: .isNotEmpty)]
+    check(Set(engine.apply(all, v).map(\.id)) == [a.id, b.id], "linked-record filter sees both ends")
+    v.filters = []
+    let groups = engine.group(engine.apply(all, v), by: "status", kinds: [.theory])
+    check(groups.map(\.key) == ["Studying", "Applied"], "status groups follow the workflow")
+    check(groups.first?.records.map(\.id) == [b.id, c.id], "group contents keep the sort")
+    check(engine.group(all, by: "tags", kinds: [.theory]).map(\.key) == ["firm", "governance", ""], "a record appears under each tag; untagged last")
+    try store.setSavedViews([v], scope: "kind.theory")
+    check(try store.savedViews(scope: "kind.theory") == [v], "saved views persist")
+    check(try store.savedViews(scope: "kind.source").isEmpty, "views are per scope")
+    check(GridColumn(id: "l:supports") == .links(.supports) && GridColumn(id: "f:year") == .field("year"), "column ids")
+}
+
+test("bulk edit: preview first, apply in one transaction, history kept") {
+    let store = try RecordStore.inMemory()
+    let x = try store.save(Record(kind: .question, title: "Q1"))
+    let y = try store.save(Record(kind: .question, title: "Q2", status: "Answered"))
+    let m = try store.save(Record(kind: .manuscript, title: "Draft"))
+    let changes = try store.preview(.setStatus("Answered"), on: [x, y, m])
+    check(changes.map { $0.skipped == nil } == [true, false, false], "only real changes apply; manuscripts and no-ops skipped")
+    check(try store.apply(.setStatus("Answered"), to: changes) == 1, "one changed")
+    let xStatus = try store.record(x.id)?.status
+    let xHistory = try store.revisions(of: x.id)
+    check(xStatus == "Answered" && xHistory.contains { $0.reason.hasPrefix("bulk edit") }, "change saved with a revision")
+    let manuscript = try store.preview(.setStatus(Workflow.published), on: [m]).first
+    check(manuscript?.skipped != nil, "publication cannot be set in bulk")
+    // A record changed elsewhere after the preview cancels the whole edit.
+    let stale = try store.preview(.addTag("rq"), on: [try store.record(x.id)!, try store.record(y.id)!])
+    var moved = try store.record(y.id)!; moved.title = "Q2 (edited elsewhere)"; _ = try store.save(moved)
+    do { _ = try store.apply(.addTag("rq"), to: stale); check(false, "stale preview must be refused") } catch {}
+    check(try store.record(x.id)?.tags.isEmpty == true, "nothing applied from a stale preview")
+    let d = try store.save(Record(kind: .dossier, title: "Dossier"))
+    let linked = try store.apply(.link(to: d.id, relation: .partOf), to: try store.preview(.link(to: d.id, relation: .partOf), on: [try store.record(x.id)!]))
+    let dossierLinks = try store.connections(of: d.id).count
+    check(linked == 1 && dossierLinks == 1, "bulk connect")
+    check(try store.preview(.link(to: d.id, relation: .partOf), on: [try store.record(x.id)!]).first?.skipped != nil, "already connected is skipped")
+}
+
+test("agent requests carry context; proposals answer them beside the records") {
+    let store = try RecordStore.inMemory()
+    let d = try store.save(Record(kind: .dossier, title: "The Firm"))
+    let h = try store.save(Record(kind: .researchHypothesis, title: "H1"))
+    let req = try store.createAgentRequest(AgentRequest(instruction: "Find evidence for H1",
+                                                        context: AgentContext(workspace: "Research", view: "All", dossier: d, selection: [h])))
+    check(try store.agentRequest(String(req.id.prefix(8)))?.context.selection.first?.id == h.id, "request found by prefix with its selection")
+    check(try store.agentRequest(req.id)?.context.dossier?.title == "The Firm", "dossier in context")
+    let src = try store.save(Record(kind: .source, title: "A paper"))
+    let p = try store.propose(Proposal(agent: "researcher", action: .addEvidence,
+                                       payload: ProposalPayload(from: src.id, to: h.id, relation: "supports", strength: "moderate"),
+                                       rationale: "Reports the predicted shift", requestID: req.id))
+    check(try store.proposals(requestID: req.id).map(\.id) == [p.id], "proposal tied to its request")
+    check(try store.pendingProposals(touching: h.id).map(\.id) == [p.id], "shown beside the hypothesis")
+    check(try store.pendingProposals(touching: d.id).isEmpty, "not beside unrelated records")
+    check(try store.evidence(for: h.id).isEmpty, "nothing changes before acceptance")
+    try store.setAgentRequest(req.id, status: .answered, agent: "researcher", note: "1 source")
+    check(try store.agentRequests(status: .answered).first?.note == "1 source", "answered with a note")
+}
+
+test("new kinds: convergence points, theses, publications, newsletter editions") {
+    let store = try RecordStore.inMemory()
+    check(RecordKind(loose: "thesis") == .investmentThesis && RecordKind(loose: "cp") == .convergencePoint, "aliases")
+    check(RecordKind.investmentThesis.weighsEvidence && RecordKind.investmentThesis.defaultEpistemic == .hypothesis, "thesis weighs evidence")
+    check(RecordKind.publication.area == .writing && RecordKind.newsletterEdition.statuses.contains("Sent"), "writing kinds")
+    let cp = try store.save(Record(kind: .convergencePoint, title: "AI × outsourcing"))
+    let ed = try store.save(Record(kind: .newsletterEdition, title: "Edition 1"))
+    let (pub, created) = try store.upsertPublication(PublicArticle(articleID: "art-1", title: "Article", slug: "article", url: "https://x/journal/article", revision: 1))
+    let (again, createdAgain) = try store.upsertPublication(PublicArticle(articleID: "art-1", title: "Article", revision: 2))
+    check(created && !createdAgain && pub.id == again.id && again.fields["revision"] == "2", "publications match by article id")
+    try store.link(pub.id, to: ed.id, as: .partOf)
+    try store.link(pub.id, to: cp.id, as: .appliesTo)
+    check(try store.connections(of: ed.id).contains { $0.other.id == pub.id }, "publication in a newsletter edition")
 }
 
 test("example dossier loads, is consistent and removes cleanly") {
@@ -759,6 +948,96 @@ if let hook = ProcessInfo.processInfo.environment["CORTEX_TEST_N8N_URL"],
             check(again.outcome == .alreadyPublished, "not sent twice")
         }
     }
+}
+
+
+test("composer API: hosts, origins, pairing, saves without overwriting, no publishing route") {
+    let dir = try scratchDir("composer-api")
+    let store = try RecordStore(path: dir.appendingPathComponent("cortex.sqlite").path)
+    let web = dir.appendingPathComponent("web")
+    try FileManager.default.createDirectory(at: web, withIntermediateDirectories: true)
+    try Data("<!doctype html><title>t</title>".utf8).write(to: web.appendingPathComponent("index.html"))
+    try Data("secret".utf8).write(to: dir.appendingPathComponent("outside.txt"))
+    let api = ComposerAPI(store: store, config: .init(port: 4310, webRoot: web))
+    var started: [AgentRequest] = []
+    api.startAgent = { req, _ in started.append(req); return false }
+    let host = "127.0.0.1:4310"
+    func call(_ method: String, _ path: String, _ body: Any? = nil, token: String? = nil,
+              headers: [String: String] = [:], query: [String: String] = [:]) -> (Int, [String: Any]) {
+        var h = ["Host": host]
+        if let token { h["Authorization"] = "Bearer " + token }
+        if body != nil { h["Content-Type"] = "application/json" }
+        for (k, v) in headers { h[k] = v }
+        let data = body.flatMap { try? JSONSerialization.data(withJSONObject: $0) } ?? Data()
+        let res = api.handle(HTTPRequest(method: method, path: path, query: query, headers: h, body: data))
+        let obj = (try? JSONSerialization.jsonObject(with: res.body)) as? [String: Any] ?? [:]
+        return (res.status, obj)
+    }
+
+    // Requests for another host name (DNS rebinding) and cross-site writes are refused.
+    check(call("GET", "/api/v1/health", headers: ["Host": "evil.example:4310"]).0 == 421, "unknown host refused")
+    check(call("POST", "/api/v1/pair", ["code": "x"], headers: ["Origin": "https://evil.example"]).0 == 403, "cross-origin write refused")
+    check(call("GET", "/api/v1/me").0 == 401, "no token, no access")
+
+    // Pairing codes work once.
+    let auth = APIAuth(store: store)
+    let code = try auth.pairingCode()
+    let (ps, pb) = call("POST", "/api/v1/pair", ["code": code, "name": "test"])
+    let token = pb["token"] as? String ?? ""
+    check(ps == 201 && token.hasPrefix("ctx_"), "paired")
+    check(call("POST", "/api/v1/pair", ["code": code]).0 == 401, "a pairing code works only once")
+    check(call("GET", "/api/v1/me", token: token).0 == 200, "token accepted")
+    check(call("GET", "/api/v1/me", token: "ctx_" + String(repeating: "0", count: 64)).0 == 401, "unknown token refused")
+    let expired = try auth.pairingCode(ttl: -1)
+    check(call("POST", "/api/v1/pair", ["code": expired]).0 == 401, "expired code refused")
+
+    // Quick capture: parsed, filed, and saving the same text again changes nothing.
+    let cp = try store.save(Record(kind: .convergencePoint, title: "Test convergence point"))
+    let (cs, cb) = call("POST", "/api/v1/records", ["quick": true, "body": "idea: Web capture test #t !2",
+                                                    "filed": [["id": cp.id, "relation": "partOf"]]], token: token)
+    let rec = cb["record"] as? [String: Any] ?? [:]
+    let id = rec["id"] as? String ?? ""
+    check(cs == 201 && rec["kind"] as? String == "idea" && rec["title"] as? String == "Web capture test", "quick capture parsed")
+    check(try store.record(id)?.origin == "composer", "origin is composer")
+    check(try store.links().contains { $0.fromID == id && $0.toID == cp.id && $0.relation == .partOf }, "filed under the convergence point")
+    let v1 = rec["version"] as? Int ?? 0
+    let (ss, sb) = call("PUT", "/api/v1/records/\(id)", ["version": v1, "quick": true, "body": "idea: Web capture test #t !2"], token: token)
+    check(ss == 200 && ((sb["record"] as? [String: Any])?["version"] as? Int) == v1, "same text saves nothing new")
+
+    // A change made elsewhere is never overwritten silently.
+    var other = try store.record(id)!
+    other.body = "Changed in the CLI"
+    _ = try store.save(other)
+    let (xs, xb) = call("PUT", "/api/v1/records/\(id)", ["version": v1, "title": "Mine", "body": "Mine"], token: token)
+    check(xs == 409 && ((xb["current"] as? [String: Any])?["body"] as? String) == "Changed in the CLI", "stale save is a conflict")
+    let cur = try store.record(id)!.version
+    check(call("PUT", "/api/v1/records/\(id)", ["version": cur, "title": "Mine", "body": "Mine", "reason": "conflict"], token: token).0 == 200, "keep mine")
+    check(try store.revisions(of: id).contains { $0.body == "Changed in the CLI" }, "the other version stays in the history")
+
+    // Sources from Composer start unverified; publications cannot be made here.
+    let (_, sb2) = call("POST", "/api/v1/records", ["kind": "source", "title": "Web source", "fields": ["url": "https://example.org"]], token: token)
+    check(((sb2["record"] as? [String: Any])?["verified"] as? Bool) == false, "captured source is unverified")
+    check(call("POST", "/api/v1/records", ["kind": "publication", "title": "x"], token: token).0 == 400, "publication records refused")
+
+    // Agent requests carry the record as context; the agent only proposes.
+    let (rs, _) = call("POST", "/api/v1/agent-requests", ["instruction": "Find evidence", "recordIDs": [id], "mode": "quick"], token: token)
+    check(rs == 201 && started.count == 1 && started[0].context.selection.map(\.id) == [id], "agent request with context")
+
+    // Nothing publishes, approves or deletes through this API.
+    for (m, path) in [("POST", "/api/v1/publish"), ("DELETE", "/api/v1/records/\(id)"), ("POST", "/api/v1/records/\(id)/approve"),
+                      ("PUT", "/api/v1/publication/\(id)")] {
+        check(call(m, path, [:], token: token).0 == 404, "no route for \(m) \(path)")
+    }
+    check(try store.record(id) != nil, "record still there")
+
+    // Static files: served from the web root only.
+    check(call("GET", "/composer/index.html").0 == 200, "composer page served")
+    check(call("GET", "/composer/../outside.txt").0 == 404, "no path traversal")
+    check(call("GET", "/composer/%2e%2e/outside.txt").0 == 404, "no encoded path traversal")
+
+    // Revoking signs the browser out.
+    try auth.revoke("all")
+    check(call("GET", "/api/v1/me", token: token).0 == 401, "revoked token refused")
 }
 
 print("\n\(passed) checks passed, \(failures) failed")

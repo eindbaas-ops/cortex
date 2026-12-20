@@ -1,0 +1,63 @@
+{
+  "name": "CORTEX → Convergency",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cortex",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": { "rawBody": true }
+      },
+      "name": "CORTEX webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "credentials": { "httpHeaderAuth": { "name": "CORTEX → n8n (Authorization: Bearer …)" } }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVERGENCY_INGEST_URL }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Idempotency-Key", "value": "={{ $json.headers['idempotency-key'] }}" },
+            { "name": "X-Cortex-Schema", "value": "={{ $json.headers['x-cortex-schema'] }}" },
+            { "name": "X-Cortex-Payload-SHA256", "value": "={{ $json.headers['x-cortex-payload-sha256'] }}" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "response": { "response": { "fullResponse": true, "neverError": true } },
+          "timeout": 20000
+        }
+      },
+      "name": "Forward exact bytes to Convergency",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 0],
+      "credentials": { "httpHeaderAuth": { "name": "n8n → Convergency ingest (Authorization: Bearer ASTRA_INGEST_TOKEN)" } }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.body }}",
+        "options": { "responseCode": "={{ $json.statusCode }}" }
+      },
+      "name": "Return Convergency's receipt",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [520, 0]
+    }
+  ],
+  "connections": {
+    "CORTEX webhook": { "main": [[{ "node": "Forward exact bytes to Convergency", "type": "main", "index": 0 }]] },
+    "Forward exact bytes to Convergency": { "main": [[{ "node": "Return Convergency's receipt", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}

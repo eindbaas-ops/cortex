@@ -14,3 +14,4 @@ Attachments/
 Backups/
 *.bib
 *.pdf
+__pycache__/

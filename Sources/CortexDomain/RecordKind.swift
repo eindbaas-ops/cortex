@@ -42,12 +42,13 @@ public enum RecordKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case note, idea, quotation, weblink
     // Research
     case dossier, question, researchHypothesis, framework, methodology, finding, counterargument, caseStudy
+    case convergencePoint, investmentThesis
     // Library
     case source, annotation
     // Knowledge Atlas
     case author, theory, concept, organisation, industry, process, market, regulation, technology, claim
     // Writing
-    case manuscript
+    case manuscript, publication, newsletterEdition
     // Education
     case course, studyUnit, certification, competency
     // Secondary workspace: strategy, opportunities, ventures, market knowledge
@@ -61,10 +62,11 @@ public enum RecordKind: String, CaseIterable, Codable, Sendable, Identifiable {
     public var area: Area {
         switch self {
         case .note, .idea, .quotation, .weblink: .inbox
-        case .dossier, .question, .researchHypothesis, .framework, .methodology, .finding, .counterargument, .caseStudy: .research
+        case .dossier, .question, .researchHypothesis, .framework, .methodology, .finding, .counterargument, .caseStudy,
+             .convergencePoint, .investmentThesis: .research
         case .source, .annotation: .library
         case .author, .theory, .concept, .organisation, .industry, .process, .market, .regulation, .technology, .claim: .atlas
-        case .manuscript: .writing
+        case .manuscript, .publication, .newsletterEdition: .writing
         case .course, .studyUnit, .certification, .competency: .education
         case .objective, .project, .action: .strategy
         case .opportunity, .challenge, .consultation, .tender: .opportunities
@@ -100,6 +102,10 @@ public enum RecordKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .technology: "Technology"
         case .claim: "Claim"
         case .manuscript: "Manuscript"
+        case .publication: "Publication"
+        case .newsletterEdition: "Newsletter Edition"
+        case .convergencePoint: "Convergence Point"
+        case .investmentThesis: "Investment Thesis"
         case .course: "Course"
         case .studyUnit: "Study Unit"
         case .certification: "Certification"
@@ -133,6 +139,7 @@ public enum RecordKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .methodology: "Methodologies"
         case .finding: "Findings"
         case .caseStudy: "Case Studies"
+        case .investmentThesis: "Investment Theses"
         case .source: "Sources"
         case .theory: "Theories"
         case .industry: "Industries"
@@ -175,6 +182,10 @@ public enum RecordKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .technology: "cpu"
         case .claim: "text.quote"
         case .manuscript: "doc.richtext"
+        case .publication: "newspaper"
+        case .newsletterEdition: "envelope.open"
+        case .convergencePoint: "arrow.triangle.merge"
+        case .investmentThesis: "chart.line.uptrend.xyaxis.circle"
         case .course: "graduationcap"
         case .studyUnit: "book"
         case .certification: "rosette"
@@ -214,6 +225,10 @@ public enum RecordKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .organisation: ["Noted", "Studied", "Central", "Prospect", "Contact", "Partner", "Client", "Competitor"]
         case .claim: ["Open", "Supported", "Contested", "Refuted"]
         case .manuscript: Workflow.statuses
+        case .convergencePoint: ["Emerging", "Active", "Mature", "Dormant"]
+        case .investmentThesis: ["Forming", "Testing", "Held", "Revised", "Abandoned"]
+        case .publication: [Publications.awaiting, Publications.live, "Superseded", "Withdrawn"]
+        case .newsletterEdition: ["Planning", "Drafting", "Ready", "Sent", "Cancelled"]
         case .course: ["Planned", "In progress", "Completed", "Dropped"]
         case .studyUnit: ["Planned", "Studying", "Completed"]
         case .certification: ["Planned", "Studying", "Scheduled", "Certified", "Expired"]
@@ -240,7 +255,7 @@ public enum RecordKind: String, CaseIterable, Codable, Sendable, Identifiable {
         return Set(["Archived", "Processed", "Achieved", "Abandoned", "Completed", "Cancelled", "Done",
                     "Won", "Lost", "Declined", "Addressed", "Closed", "Awarded", "No bid", "Stopped",
                     "Validated", "Invalidated", "Retired", "Concluded", "Reversed", "Dropped", "Certified", "Expired",
-                    "Answered", "Reframed", "Refuted", "Rejected", "Conceded"])
+                    "Answered", "Reframed", "Refuted", "Rejected", "Conceded", "Sent", "Withdrawn", "Superseded"])
             .intersection(statuses)
     }
 
@@ -249,8 +264,8 @@ public enum RecordKind: String, CaseIterable, Codable, Sendable, Identifiable {
         switch self {
         case .theory, .framework, .concept: .establishedTheory
         case .source, .annotation, .quotation: .sourceMaterial
-        case .idea, .claim, .insight: .interpretation
-        case .researchHypothesis, .hypothesis: .hypothesis
+        case .idea, .claim, .insight, .convergencePoint: .interpretation
+        case .researchHypothesis, .hypothesis, .investmentThesis: .hypothesis
         case .finding: .evidence
         case .counterargument: .counterevidence
         case .question: .unresolved
@@ -260,7 +275,8 @@ public enum RecordKind: String, CaseIterable, Codable, Sendable, Identifiable {
 
     /// Kinds whose records weigh supporting and contradicting evidence.
     public var weighsEvidence: Bool {
-        [.researchHypothesis, .claim, .question, .finding, .counterargument, .theory, .framework, .hypothesis].contains(self)
+        [.researchHypothesis, .claim, .question, .finding, .counterargument, .theory, .framework, .hypothesis,
+         .investmentThesis, .convergencePoint].contains(self)
     }
 
     /// Kind-specific structured fields, stored as key/value text.
@@ -298,6 +314,21 @@ public enum RecordKind: String, CaseIterable, Codable, Sendable, Identifiable {
                            .init("slug", "Slug"), .init("collection", "Thematic collection"),
                            .init("keywords", "Keywords"), .init("byline", "Author byline"),
                            .init("targetWords", "Target length (words)")]
+        case .convergencePoint: [.init("forces", "Converging forces", .longText), .init("horizon", "Time horizon"),
+                                 .init("signals", "Leading signals", .longText),
+                                 .init("implications", "Implications", .longText)]
+        case .investmentThesis: [.init("thesis", "Thesis statement", .longText), .init("horizon", "Horizon"),
+                                 .init("conviction", "Conviction", .choice(["Low", "Medium", "High"])),
+                                 .init("catalysts", "Catalysts", .longText),
+                                 .init("risks", "What would break it", .longText),
+                                 .init("exposure", "Sectors / instruments")]
+        case .publication: [.init("articleID", "Article ID"), .init("slug", "Slug"), .init("url", "Public URL", .url),
+                            .init("revision", "Live revision"), .init("publishedAt", "Published"),
+                            .init("receiptID", "Receipt"), .init("platform", "Platform"),
+                            .init("demonstration", "Demonstration content", .choice(["no", "yes"]))]
+        case .newsletterEdition: [.init("number", "Edition"), .init("sendDate", "Planned send date"),
+                                  .init("subject", "Subject line"), .init("audience", "Audience"),
+                                  .init("platform", "Platform")]
         case .course: [.init("provider", "Provider"), .init("code", "Course code"), .init("credits", "Credits / ECTS"),
                        .init("progress", "Progress %"), .init("url", "URL", .url)]
         case .studyUnit: [.init("chapter", "Chapter / module"), .init("pages", "Pages"), .init("exam", "Exam relevance")]
@@ -342,7 +373,8 @@ public enum RecordKind: String, CaseIterable, Codable, Sendable, Identifiable {
             "ref": .source, "paper": .source, "book": .source, "article": .source, "reference": .source,
             "case": .caseStudy, "case study": .caseStudy, "counter": .counterargument, "method": .methodology,
             "unit": .studyUnit, "chapter": .studyUnit, "lecture": .studyUnit, "person": .author,
-            "draft": .manuscript, "law": .regulation, "tech": .technology, "market research": .research,
+            "draft": .manuscript, "cp": .convergencePoint, "convergence": .convergencePoint,
+            "thesis": .investmentThesis, "pub": .publication, "newsletter": .newsletterEdition, "edition": .newsletterEdition, "law": .regulation, "tech": .technology, "market research": .research,
         ]
         if let k = aliases[t] { self = k; return }
         guard let k = RecordKind.allCases.first(where: {
@@ -354,6 +386,14 @@ public enum RecordKind: String, CaseIterable, Codable, Sendable, Identifiable {
 
 /// Publication workflow for manuscripts. `Approved` and `Published` can only be reached
 /// through the approval and publishing commands, never by editing the status directly.
+/// Statuses of a `publication` record, which mirrors an article on the public site.
+public enum Publications {
+    /// Sent, but Convergency has not yet confirmed that it stored this revision.
+    public static let awaiting = "Awaiting confirmation"
+    /// Convergency confirmed it stored this revision (a receipt with `persisted: true`).
+    public static let live = "Live"
+}
+
 public enum Workflow {
     public static let draft = "Draft"
     public static let review = "Review"

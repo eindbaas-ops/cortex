@@ -8,12 +8,13 @@ extension RecordStore {
     public func propose(_ proposal: Proposal) throws -> Proposal {
         try validate(proposal)
         try db.execute("""
-        INSERT INTO proposals (id, agent, action, target_id, payload, rationale, status, created_at, result)
-        VALUES (?,?,?,?,?,?,?,?,?)
+        INSERT INTO proposals (id, agent, action, target_id, payload, rationale, status, created_at, result, request_id)
+        VALUES (?,?,?,?,?,?,?,?,?,?)
         """, [.text(proposal.id), .text(proposal.agent), .text(proposal.action.rawValue),
               proposal.targetID.map { .text($0) } ?? .null, .text(try Self.json(proposal.payload)),
               .text(proposal.rationale), .text(Proposal.Status.pending.rawValue),
-              .double(proposal.createdAt.timeIntervalSince1970), .text("")])
+              .double(proposal.createdAt.timeIntervalSince1970), .text(""),
+              proposal.requestID.map { .text($0) } ?? .null])
         onChange?()
         return proposal
     }
@@ -132,6 +133,6 @@ extension RecordStore {
                         status: Proposal.Status(rawValue: row["status"]?.string ?? "") ?? .pending,
                         createdAt: Date(timeIntervalSince1970: row["created_at"]?.double ?? 0),
                         decidedAt: row["decided_at"]?.double.map { Date(timeIntervalSince1970: $0) },
-                        result: row["result"]?.string ?? "")
+                        result: row["result"]?.string ?? "", requestID: row["request_id"]?.string)
     }
 }

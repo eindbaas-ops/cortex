@@ -1,0 +1,13 @@
+{
+  "name": "CORTEX Composer",
+  "short_name": "Composer",
+  "description": "Capture, research and write into your private CORTEX workspace.",
+  "start_url": "/composer/",
+  "scope": "/composer/",
+  "display": "standalone",
+  "background_color": "#f7f3ee",
+  "theme_color": "#873821",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

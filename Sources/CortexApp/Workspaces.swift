@@ -190,11 +190,11 @@ struct ViewModePicker: View {
             set: { model.setPresentation($0, for: w) })) {
             Label(w.overviewTitle, systemImage: w.overviewSymbol).tag(Presentation.overview)
             Label("List", systemImage: "list.bullet").tag(Presentation.list)
-            Label("Table", systemImage: "tablecells").tag(Presentation.table)
+            Label("Grid", systemImage: "tablecells").tag(Presentation.table)
         }
         .pickerStyle(.segmented)
         .labelStyle(.iconOnly)
-        .help("\(w.overviewTitle), list or table (⌃⌘1–3)")
+        .help("\(w.overviewTitle), list or editable grid with saved views (⌃⌘1–3)")
     }
 }
 
@@ -204,6 +204,23 @@ struct RecordWorkspace: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        if usesGrid {
+            GridWorkspace()
+        } else {
+            split
+        }
+    }
+
+    /// Record scopes open in the editable grid; overviews such as the desk keep their own view.
+    private var usesGrid: Bool {
+        guard model.mode(model.workspace) == .table, !model.focusMode else { return false }
+        switch model.selection {
+        case .desk, .publications, .proposals, .deleted, .strategy, nil: return false
+        default: return true
+        }
+    }
+
+    private var split: some View {
         VStack(spacing: 0) {
             if !model.focusMode {
                 ScopeBar()

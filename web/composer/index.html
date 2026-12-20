@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#873821">
+  <title>Composer · CORTEX</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="bar">
+      <button id="open-btn" class="icon" title="Open a record (⌘O)" aria-label="Open a record">☰</button>
+      <nav id="modes" class="modes" role="tablist" aria-label="Mode"></nav>
+      <div class="spacer"></div>
+      <button id="file-btn" class="quiet" title="File under a convergence point, dossier, thesis…">File under…</button>
+      <button id="new-btn" class="quiet" title="New (⌘⇧N)">New</button>
+      <button id="panel-btn" class="icon" title="Context panel (⌘\)" aria-label="Context panel" aria-pressed="true">◧</button>
+    </header>
+
+    <div id="banner" class="banner" hidden></div>
+
+    <main class="work">
+      <section id="editor" class="editor" aria-label="Editor"></section>
+      <aside id="panel" class="panel" aria-label="Context">
+        <nav class="tabs" role="tablist">
+          <button data-tab="related" class="on">Related</button>
+          <button data-tab="cite">Cite</button>
+          <button data-tab="links">Links &amp; agents</button>
+          <button data-tab="canvas">Canvas</button>
+        </nav>
+        <div id="tab-body" class="tab-body"></div>
+      </aside>
+    </main>
+
+    <footer class="status">
+      <div id="filed" class="filed"></div>
+      <div class="spacer"></div>
+      <span id="words" class="muted"></span>
+      <span id="state" class="state">Nothing to save yet</span>
+    </footer>
+  </div>
+
+  <dialog id="picker" class="picker">
+    <form method="dialog">
+      <input id="picker-q" type="search" placeholder="Search" autocomplete="off">
+      <ul id="picker-list"></ul>
+      <menu><button value="cancel">Close</button></menu>
+    </form>
+  </dialog>
+
+  <div id="pairing" class="pairing" hidden>
+    <h1>Composer</h1>
+    <p>This browser is not paired with CORTEX yet.</p>
+    <p class="muted">Open Composer from the CORTEX app (Capture, or File ▸ Open Web Composer), or run
+      <code>cortex composer link</code> and open the link it prints. Links work once and expire after five minutes.</p>
+    <p class="muted" id="pair-error"></p>
+  </div>
+</body>
+</html>

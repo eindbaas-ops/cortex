@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "CORTEX Capture",
+  "version": "1.0.0",
+  "description": "Send the page you are reading, or a selected passage, to your private CORTEX Composer on this Mac.",
+  "permissions": ["contextMenus", "activeTab", "storage", "scripting"],
+  "action": { "default_title": "Capture in CORTEX Composer" },
+  "background": { "service_worker": "background.js" },
+  "options_page": "options.html",
+  "icons": { "128": "icon128.png" }
+}

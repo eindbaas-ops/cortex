@@ -80,6 +80,26 @@ them with their outcome. A JSON proposal looks like this:
 | `add_evidence` | — | `from` (evidence), `to` (claim), `relation` (`supports` or `contradicts`), optional `strength`, `locator`, `note` |
 | `revise_manuscript` | manuscript | `body`, optional `title`. Accepting keeps the old text in history. An approved manuscript goes back to Review. |
 
+## Requests from the person
+
+A person can ask for help from the app (⌘J, **Ask an Agent**) or from Composer (Links & agents, or a
+research dialogue). Each request records the context they were in.
+
+| Command | Returns |
+|---|---|
+| `requests [--status open\|answered\|closed\|all]` | Requests waiting for an agent |
+| `request <id>` | The instruction, workspace, view, dossier and selected records |
+| `propose … --request <id>` | A proposal that answers the request; it is shown beside the affected records |
+| `proposals --request <id>` | What has been proposed for a request so far |
+
+If the person has set an agent command (app: Ask an Agent ▸ Agent command; database setting
+`agent.command`), CORTEX starts it for each request with `CORTEX_REQUEST=<id>`, `CORTEX_AGENT` and
+`CORTEX_DB` set. The command answers with `cortex propose … --request "$CORTEX_REQUEST"`. In a research
+dialogue, answer with `propose update <record-id> --body …`: the record's current text followed by a
+paragraph starting `**Agent (your name):** `. The person accepts it into the conversation or rejects it.
+
+Agents never use the web Composer's API (docs/API.md): it is for people signed in from a browser.
+
 ## Vocabularies
 
 **Epistemic status** (`epistemic`): `establishedTheory`, `sourceMaterial`, `interpretation`, `hypothesis`,

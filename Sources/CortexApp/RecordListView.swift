@@ -53,6 +53,8 @@ struct RecordContextMenu: View {
     let record: Record
 
     var body: some View {
+        Button("Open in Web Composer") { model.openInComposer(record.id) }
+        Divider()
         Menu("Status") {
             ForEach(record.kind.statuses, id: \.self) { s in
                 Button(s) { model.setStatus(record, s) }

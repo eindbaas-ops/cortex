@@ -98,10 +98,13 @@ public struct Proposal: Identifiable, Hashable, Codable, Sendable {
     public var decidedAt: Date?
     /// Id of what accepting created, or the reviewer's note when rejected.
     public var result: String
+    /// The agent request (from the app's command bar) this proposal answers, if any.
+    public var requestID: String?
 
     public init(id: String = UUID().uuidString.lowercased(), agent: String, action: Action, targetID: RecordID? = nil,
                 payload: ProposalPayload, rationale: String = "", status: Status = .pending, createdAt: Date = Date(),
-                decidedAt: Date? = nil, result: String = "") {
+                decidedAt: Date? = nil, result: String = "", requestID: String? = nil) {
+        self.requestID = requestID
         self.id = id
         self.agent = agent
         self.action = action

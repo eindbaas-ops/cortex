@@ -31,7 +31,7 @@ public final class RecordStore {
     /// Set when opening this database required a migration; the copy made beforehand.
     public internal(set) var migrationBackup: URL?
 
-    public static let schemaVersion = 2
+    public static let schemaVersion = 3
 
     public init(path: String) throws {
         db = try SQLiteDatabase(path: path)
@@ -47,9 +47,12 @@ public final class RecordStore {
 
     public static func inMemory() throws -> RecordStore { try RecordStore(path: ":memory:") }
 
-    /// `~/Library/Application Support/Cortex/cortex.sqlite`, overridable with `CORTEX_DB`.
+    /// `~/Library/Application Support/Cortex/cortex.sqlite`, overridable with `CORTEX_DB` in the
+    /// environment or, for an app opened through a link (which gets no environment), in that app's
+    /// own defaults domain: `defaults write <bundle id> CORTEX_DB <path>`.
     public static func defaultPath() throws -> String {
         if let env = ProcessInfo.processInfo.environment["CORTEX_DB"], !env.isEmpty { return env }
+        if let pref = UserDefaults.standard.string(forKey: "CORTEX_DB"), !pref.isEmpty { return pref }
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Cortex", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

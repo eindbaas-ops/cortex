@@ -109,6 +109,20 @@ struct PublicationPanel: View {
                         if let a = s.approvedAt { Text("Approved \(a.formatted(date: .abbreviated, time: .shortened))").font(.callout) }
                         if s.revisionNumber > 0 { Text("Published revision \(s.revisionNumber)" + (s.publishedAt.map { " on \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")).font(.callout) }
                         if let u = s.publicURL, let url = URL(string: u) { Link(u, destination: url).font(.callout) }
+                        if s.isAwaitingConfirmation {
+                            Label("Delivered to n8n; waiting for Convergency to confirm it stored revision \(s.pendingRevision ?? 0).",
+                                  systemImage: "clock.badge.questionmark").font(.callout).foregroundStyle(.orange)
+                            Button("Check with Convergency") { reconcile(m.id) }.controlSize(.small)
+                        }
+                        let receipts = model.perform { try model.store.receipts(of: m.id) } ?? []
+                        ForEach(receipts, id: \.receiptID) { r in
+                            HStack(spacing: 6) {
+                                Image(systemName: r.persisted ? "checkmark.seal" : "seal").foregroundStyle(r.persisted ? .green : .secondary)
+                                Text("r\(r.revision) · \(r.status) · \(r.receiptID)").font(.caption.monospaced()).textSelection(.enabled)
+                                Text(r.persisted ? "stored by Convergency (\(r.via))" : "reported by \(r.via)").font(.caption).foregroundStyle(.secondary)
+                            }
+                            .help("Payload SHA-256 \(r.payloadSHA256)")
+                        }
                     }
                 }
 
@@ -295,6 +309,9 @@ struct PublishSheet: View {
                 case .published(let url):
                     done = true
                     result = "Published revision \(r.revision)" + (url.map { " — \($0)" } ?? "") + " after \(r.attempts) attempt(s)."
+                case .awaitingConfirmation(let message):
+                    done = true
+                    result = message
                 case .alreadyPublished:
                     done = true
                     result = "This exact revision was already published; nothing was sent again."
@@ -313,6 +330,10 @@ struct PublishingSettingsSheet: View {
     @State private var config = PublisherConfig()
     @State private var token = ""
     @State private var hasToken = false
+    @State private var convergency = ConvergencyConfig()
+    @State private var statusToken = ""
+    @State private var hasStatusToken = false
+    @State private var convergencyMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -355,6 +376,37 @@ struct PublishingSettingsSheet: View {
             }
             Text("The credential is stored in your login Keychain (service \(Keychain.service)), never in the database or the payload.")
                 .font(.caption).foregroundStyle(.tertiary)
+            Divider()
+            Text("Convergency").font(.headline)
+            Text("A delivery counts as published only when Convergency confirms it stored the exact revision. These are read-only routes.")
+                .font(.callout).foregroundStyle(.secondary)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                GridRow {
+                    Text("Status URL").foregroundStyle(.secondary)
+                    TextField("https://ingest.example.org", text: $convergency.statusBaseURL).textFieldStyle(.roundedBorder)
+                }
+                GridRow {
+                    Text("Status token").foregroundStyle(.secondary)
+                    HStack {
+                        SecureField(hasStatusToken ? "Stored in Keychain — type to replace" : "Read-only status token", text: $statusToken)
+                            .textFieldStyle(.roundedBorder)
+                        if hasStatusToken {
+                            Button("Remove") { Keychain.delete(account: ConvergencyConfig.keychainAccount); hasStatusToken = false }
+                        }
+                    }
+                }
+                GridRow {
+                    Text("Public site").foregroundStyle(.secondary)
+                    TextField("https://convergency.example.org", text: $convergency.publicBaseURL).textFieldStyle(.roundedBorder)
+                }
+            }
+            HStack {
+                Button("Check Waiting Deliveries") { saveConvergency(); Task { await checkAll() } }
+                Button("Import Public Articles") { saveConvergency(); Task { await importArticles() } }
+                    .disabled(convergency.publicBaseURL.isEmpty)
+                if let convergencyMessage { Text(convergencyMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+            }
+            .controlSize(.small)
             HStack {
                 Button("Open Outbox") {
                     let url = model.store.supportDirectory.appendingPathComponent("Outbox", isDirectory: true)
@@ -367,6 +419,7 @@ struct PublishingSettingsSheet: View {
                     model.perform {
                         try config.save(to: model.store)
                         if !token.isEmpty { try Keychain.set(token) }
+                        saveConvergency()
                     }
                     dismiss()
                 }
@@ -378,6 +431,49 @@ struct PublishingSettingsSheet: View {
         .onAppear {
             config = PublisherConfig.load(from: model.store)
             hasToken = Keychain.get() != nil
+            convergency = ConvergencyConfig.load(from: model.store)
+            hasStatusToken = Keychain.get(account: ConvergencyConfig.keychainAccount) != nil
+        }
+    }
+
+    private func saveConvergency() {
+        model.perform {
+            try convergency.save(to: model.store)
+            if !statusToken.isEmpty {
+                try Keychain.set(statusToken, account: ConvergencyConfig.keychainAccount)
+                statusToken = ""
+                hasStatusToken = true
+            }
+        }
+    }
+
+    private func checkAll() async {
+        do {
+            let results = try await Reconciler(store: model.store).reconcileAll()
+            let confirmed = results.filter { $0.state == .confirmed }.count
+            convergencyMessage = results.isEmpty ? "Nothing is waiting for confirmation." : "\(confirmed) of \(results.count) confirmed. " + (results.first { $0.state != .confirmed }?.message ?? "")
+        } catch { convergencyMessage = "\(error)" }
+        model.refresh()
+    }
+
+    private func importArticles() async {
+        do {
+            let r = try await Reconciler(store: model.store).importPublicArticles()
+            convergencyMessage = "\(r.created) new, \(r.updated) updated publication records."
+        } catch { convergencyMessage = "\(error)" }
+        model.refresh()
+    }
+}
+
+extension PublicationPanel {
+    /// Asks Convergency whether a waiting delivery was stored (read-only status route).
+    func reconcile(_ id: RecordID) {
+        let reconciler = Reconciler(store: model.store)
+        Task {
+            do {
+                model.message = try await reconciler.reconcile(id).message
+            } catch { model.message = "\(error)" }
+            model.refresh()
         }
     }
 }

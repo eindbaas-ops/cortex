@@ -1,0 +1,85 @@
+# CORTEX private API (v1)
+
+The API serves the web Composer and any other private client. It reads and writes the same SQLite
+database as the app and the `cortex` CLI, through the same store: version checks, revision history and
+proposals behave exactly as they do there.
+
+It is **not** a publishing API. There is no route to approve, publish, change a publication's status or
+delete anything. Those stay in the CORTEX app, behind a person.
+
+## Running it
+
+- **The CORTEX app** serves it on `http://127.0.0.1:4310` while it runs. The port is the setting
+  `composer.port`; setting `composer.enabled` to `0` turns it off.
+- **`cortex serve [--port N] [--allow-host name:port]`** runs it without the app, for example on a
+  machine without a screen. It prints a pairing link.
+- If something is already listening on the port, the app leaves it alone: Composer works through
+  whichever CORTEX process is serving.
+
+## Security model
+
+| Concern | Rule |
+|---|---|
+| Network | Listens on 127.0.0.1 only. |
+| DNS rebinding | Requests are refused (421) unless `Host` is `127.0.0.1:port`, `localhost:port`, `[::1]:port` or a host given with `--allow-host`. |
+| Cross-site requests | A write (`POST`, `PUT`) with an `Origin` other than the server's own is refused (403). |
+| Sign-in | Pairing: CORTEX makes a one-time code (valid 5 minutes, single use) and opens `…/composer/#pair=<code>`. The fragment never reaches a server log. The browser exchanges it for a session token. |
+| Tokens | `Authorization: Bearer ctx_…`. Only SHA-256 hashes are stored (setting `api.sessions`). `cortex composer sessions` lists them; `cortex composer revoke <id>\|all` signs browsers out. |
+| Responses | JSON with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. HTML gets a strict Content-Security-Policy (`default-src 'self'`, no inline script, no framing). |
+| Static files | Served from the Composer folder only; paths that leave it give 404. |
+| Agents | Requests made from Composer start the configured agent command, which can only propose. Proposals are accepted or rejected by a person. |
+
+## Linking into Composer
+
+Everything goes in the URL fragment, so it stays in the browser:
+
+| Fragment | Opens |
+|---|---|
+| `#mode=quick` (`source`, `dialogue`, `concept`, `longform`) | A new document in that mode |
+| `#mode=source&url=…&title=…&text=…` | A source with the page address, title and a quoted selection (the browser extension uses this) |
+| `#file=<record-id>` | A new capture filed under that record |
+| `#open=<record-id>` | That record |
+| `#article=<article-id>` | The manuscript behind a Convergency article (Convergency's private editorial links) |
+| `#pair=<code>` | Pairing; can be combined with any of the above |
+
+`cortex composer link [--mode m] [--text t] [--title t] [--url u] [--file id] [--open id] [--article id]`
+prints such a link with a fresh pairing code.
+
+## Routes
+
+All under `/api/v1/`, JSON in and out, a session token required except for `health` and `pair`.
+
+| Route | Purpose |
+|---|---|
+| `GET health` | `{"ok": "true", "api": "1"}` |
+| `POST pair` `{code, name}` | `201 {token}`; 401 for an unknown, used or expired code |
+| `GET me` | API version and whether an agent command is configured |
+| `GET vocabulary` | Kinds with their fields, relations, epistemic statuses |
+| `GET search?q=&kinds=&limit=` | Full-text search, same syntax as the CLI |
+| `GET records?kinds=&limit=` | Recently changed records |
+| `POST records` | Create. `{quick: true, body}` parses like quick capture (`theory: …`, `#tag`, `!2`); otherwise `{kind, title, body, fields, tags, mode}`. `filed: [{id, relation}]` links it. Origin is `composer`; sources start unverified; `publication` records are refused. |
+| `GET records/:id` | The record, its connections in both directions and proposals that affect it |
+| `PUT records/:id` | Update. Requires `version`; a stale version gives `409 {current}` and changes nothing. `reason: "conflict"` saves over a newer version on purpose (Keep mine) and keeps the other in history; `"checkpoint"` names a version. |
+| `GET records/:id/revisions`, `GET revisions/:id` | History, and one revision with its text |
+| `POST records/:id/checkpoint` `{label}` | Keep a named version |
+| `POST records/:id/ask` `{question, version}` | Research dialogue: appends the question and starts an agent request; the answer arrives as a proposal |
+| `POST links` `{from, to, relation}` | Connect two records |
+| `GET graph/:id?depth=1\|2` | Neighbourhood for the canvas (at most 120 nodes) |
+| `GET citations?q=` | Sources that can be cited, with citation keys and verification state |
+| `POST render` `{recordID?, title, body, fields}` | Manuscript preview: HTML (raw HTML in Markdown is escaped), bibliography, unresolved keys, unverified sources, words, outline |
+| `GET filing-targets` | Convergence points, dossiers, theses, manuscripts, newsletter editions, questions, hypotheses |
+| `POST agent-requests` `{instruction, recordIDs, mode}` | Ask an agent with this context |
+| `GET agent-requests/:id` | A request and its proposals |
+| `GET proposals?record=\|request=` | Pending proposals |
+| `POST proposals/:id/accept\|reject` | A person's decision, as in the app's Review |
+| `GET articles/:article-id` | The publication record and manuscript behind a Convergency article |
+| `GET publication/:id` | Read-only publication state and checks for a manuscript |
+
+Errors are `{"error": "…"}` with a fitting status: 400 bad input, 401 not signed in, 403 cross-origin,
+404 unknown, 409 version conflict, 421 unknown host.
+
+## Moving to a hosted API
+
+This contract is meant to survive the move to the authenticated Azure API in
+[ARCHITECTURE.md](ARCHITECTURE.md): the routes, the version checks and the "no publishing here" rule
+stay; loopback and pairing would be replaced by the organisation's sign-in.

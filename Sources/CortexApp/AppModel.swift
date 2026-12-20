@@ -145,6 +145,11 @@ final class AppModel {
     var showOutline = true
     /// Commands sent to the open manuscript editor (insert citation, figure, …).
     let studio = StudioCommands()
+    /// Records selected in the grid, sent as context with agent requests.
+    var gridSelection: [RecordID] = []
+    var lastAgentRequestID: String?
+    var runningAgents: Set<String> = []
+    var showAgentSheet = false
 
     init(store: RecordStore) {
         self.store = store
@@ -328,6 +333,15 @@ final class AppModel {
         if let saved = perform({ try store.save(r) }) { open(saved.id) }
     }
 
+    /// Capture opens the web Composer in the browser; ⇧⌘K keeps the capture sheet here.
+    func capture() {
+        if !WebComposer.shared.open(store: store, context: [("mode", "quick")]) { showCapture = true }
+    }
+
+    func openInComposer(_ id: RecordID) {
+        WebComposer.shared.open(store: store, context: [("open", id)])
+    }
+
     func newManuscript() {
         let r = Record(kind: .manuscript, title: "Untitled manuscript", body: "## Introduction\n\n")
         if let saved = perform({ try store.save(r) }) {
@@ -479,10 +493,4 @@ final class AppModel {
     }
 }
 
-/// A channel from menus and toolbars to the manuscript text view.
-@MainActor
-final class StudioCommands {
-    var insert: ((String) -> Void)?
-    var scrollTo: ((Int) -> Void)?
-    var selectedText: (() -> String)?
-}
+

@@ -17,6 +17,7 @@ struct RootView: View {
             withAnimation(.easeInOut(duration: 0.2)) { columns = focus ? .detailOnly : .all }
         }
         .sheet(isPresented: $model.showCapture) { CaptureSheet() }
+        .sheet(isPresented: $model.showAgentSheet) { AgentCommandSheet() }
         .sheet(item: Binding(get: { model.linkingRecordID.map(IDBox.init) }, set: { model.linkingRecordID = $0?.id })) {
             LinkPicker(sourceID: $0.id)
         }
@@ -51,7 +52,7 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            Button { model.showCapture = true } label: {
+            Button { model.capture() } label: {
                 Label("Capture", systemImage: "plus.bubble").frame(maxWidth: .infinity)
             }
             .controlSize(.large)
