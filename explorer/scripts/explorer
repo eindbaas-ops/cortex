@@ -34,6 +34,9 @@ find_pg_bin() {
 }
 PGBIN="$(find_pg_bin)"
 
+# Homebrew PostgreSQL on macOS aborts ("postmaster became multithreaded") when no locale is set.
+if [ "$(uname -s)" = "Darwin" ] && [ -z "${LC_ALL:-}" ]; then export LC_ALL=en_US.UTF-8; fi
+
 # PostgreSQL refuses to run as root; inside a root container use the postgres account.
 as_pg() {
   if [ "$(id -u)" = "0" ]; then runuser -u postgres -- "$@"; else "$@"; fi

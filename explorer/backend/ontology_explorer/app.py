@@ -17,6 +17,7 @@ from .config import settings
 from .core import ApiError
 from .db import rows, tx
 from .registry import registry_json, sync_registry
+from .routes_lab import router as lab_router
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -27,7 +28,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="Ontology Explorer API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Ontology Explorer API", version="0.2.0", lifespan=lifespan)
 
 
 @app.exception_handler(ApiError)
@@ -172,7 +173,7 @@ def health():
 def session(handle: str = Depends(with_actor)):
     with tx() as conn:
         actor = core.get_actor(conn, handle)
-        users = rows(conn, "select handle, display_name from app_user order by handle")
+        users = rows(conn, "select handle, display_name, kind, simulated, role_label from app_user order by simulated, kind, handle")
     return {"actor": actor, "users": users, "product_name": settings.product_name,
             "integrations": settings.integrations(), "bind": "127.0.0.1"}
 
@@ -255,10 +256,12 @@ def delete_view(pid: str, vid: str, handle: str = Depends(with_actor)):
 @app.get("/api/projects/{pid}/history")
 def history(pid: str, limit: int = 100, handle: str = Depends(with_actor)):
     def f(conn, actor):
-        core.load_project(conn, actor, pid)
+        p = core.load_project(conn, actor, pid)
+        hid = [str(x) for x in core.hidden_ids(conn, actor, p["workspace_id"])]
         return rows(conn, """select e.id, e.action, e.target_kind, e.target_id, e.summary, e.reason, e.created_at, u.handle as actor
                              from audit_event e left join app_user u on u.id=e.actor_id where e.project_id=:p
-                             order by e.created_at desc, e.id desc limit :l""", p=pid, l=min(limit, 500))
+                             and not (e.target_id = any(cast(:hid as uuid[]))) and not exists (select 1 from design_link dl where dl.id = e.target_id and (dl.source_id = any(cast(:hid as uuid[])) or dl.target_id = any(cast(:hid as uuid[]))))
+                             order by e.created_at desc, e.id desc limit :l""", p=pid, l=min(limit, 500), hid=hid)
     return {"events": run(handle, f)}
 
 
@@ -339,8 +342,24 @@ def source_ref(oid: str, body: SourceRefIn, handle: str = Depends(with_actor)):
 
 @app.post("/api/links")
 def create_link(body: LinkIn, handle: str = Depends(with_actor)):
-    return run(handle, core.create_link, body.type_key, body.source_id, body.target_id, body.confidence, body.rationale,
-               body.evidence_note, body.reason)
+    try:
+        return run(handle, core.create_link, body.type_key, body.source_id, body.target_id, body.confidence, body.rationale,
+                   body.evidence_note, body.reason)
+    except ApiError as e:
+        if e.code in ("link_not_permitted", "cardinality"):
+            # a rejected edge is a learning event in the practice case (exercise 03); recorded in its own transaction
+            try:
+                with tx() as conn:
+                    actor = core.get_actor(conn, handle)
+                    src = core.load_object(conn, actor, body.source_id)
+                    from .lab import exercises
+                    p = core.load_project(conn, actor, src["project_id"])
+                    if exercises.is_lab_project(conn, p):
+                        exercises.record_event(conn, actor, p["id"], "invalid_edge",
+                                               {"type": body.type_key, "code": e.code, "message": e.message})
+            except ApiError:
+                pass
+        raise
 
 
 @app.get("/api/links/{lid}")
@@ -478,6 +497,9 @@ def composer_selection(pid: str, payload: dict, handle: str = Depends(with_actor
 def remove_example(ws: str, handle: str = Depends(with_actor)):
     from .seed import remove_example_workspace
     return run(handle, remove_example_workspace, ws)
+
+
+app.include_router(lab_router)
 
 
 # ---------------------------------------------------------------- static UI

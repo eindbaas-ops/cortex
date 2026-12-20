@@ -1,0 +1,194 @@
+"""Optional, read-only MCP interface (stdio, JSON-RPC 2.0).
+
+Run:  scripts/explorer mcp [identity]     (default identity: svc-support-agent)
+
+Tools: search, get_record, follow_relations, list_models, get_model. Every call runs with the configured identity's
+permissions through the same functions the HTTP API uses, so the agent can never see more than that identity.
+Nothing writes. The core lab runs without this process.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+from sqlalchemy.engine import Connection
+
+from .. import core
+from ..core import ApiError
+from ..db import jsonb, row, rows, tx
+
+PROTOCOL = "2024-11-05"
+TOOLS = [
+    {"name": "search", "description": "Search approved sources the identity may read. Returns passages with citations.",
+     "inputSchema": {"type": "object", "properties": {"project": {"type": "string"}, "query": {"type": "string"},
+                                                      "as_of": {"type": "string"}}, "required": ["project", "query"]}},
+    {"name": "get_record", "description": "Get one record by stable ID, optionally a specific revision.",
+     "inputSchema": {"type": "object", "properties": {"project": {"type": "string"}, "id": {"type": "string"},
+                                                      "revision": {"type": "integer"}}, "required": ["project", "id"]}},
+    {"name": "follow_relations", "description": "Follow permitted relations from a record (depth 1–2).",
+     "inputSchema": {"type": "object", "properties": {"project": {"type": "string"}, "id": {"type": "string"},
+                                                      "types": {"type": "array", "items": {"type": "string"}},
+                                                      "depth": {"type": "integer"}}, "required": ["project", "id"]}},
+    {"name": "list_models", "description": "List approved models in the library the identity may read.",
+     "inputSchema": {"type": "object", "properties": {"kind": {"type": "string"}}}},
+    {"name": "get_model", "description": "Get an approved model version in machine-readable form.",
+     "inputSchema": {"type": "object", "properties": {"project": {"type": "string"}, "id": {"type": "string"},
+                                                      "revision": {"type": "integer"}}, "required": ["project", "id"]}},
+]
+
+
+def _project(conn, who, key):
+    p = row(conn, """select p.id from project p join membership m on m.workspace_id=p.workspace_id and m.user_id=:u
+                     where p.key=:k order by p.created_at limit 1""", u=who["id"], k=(key or "").upper())
+    if not p:
+        raise ApiError(404, "not_found", f"No project {key} for this identity.")
+    return core.load_project(conn, who, p["id"])
+
+
+def call_tool(conn: Connection, who: dict, name: str, args: dict) -> dict:
+    from . import retrieval, sources as srcmod
+    if name == "search":
+        p = _project(conn, who, args.get("project"))
+        r = retrieval.retrieve(conn, who, p["id"], str(args.get("query", ""))[:1000], None, args.get("as_of"))
+        return {"answer": r["answer"]["status"], "passages": [
+            {"source": x["source"], "revision": x["revision_no"], "locator": x["locator"], "text": x["text"],
+             "effective": x["effective"], "score": x["score"]} for x in r["passages"]]}
+    if name == "get_record":
+        p = _project(conn, who, args.get("project"))
+        o = core.find_by_stable_id(conn, who, p["id"], str(args.get("id", "")))
+        if not o:
+            raise ApiError(404, "not_found", "No such record, or not permitted.")
+        rev = args.get("revision")
+        out = {"id": o["stable_id"], "type": o["type_key"], "title": o["title"], "revision": o["revision_no"],
+               "attributes": o["attributes"]}
+        if rev:
+            r = row(conn, "select revision_no, title, attributes from object_revision where object_id=:o and revision_no=:r",
+                    o=o["id"], r=int(rev))
+            if not r:
+                raise ApiError(404, "not_found", f"{o['stable_id']} has no revision {rev}.")
+            out.update({"revision": r["revision_no"], "title": r["title"], "attributes": r["attributes"]})
+        if o["type_key"] == "source":
+            out["passages"] = [{"locator": x["locator"], "heading": x["heading"], "text": x["body"]}
+                               for x in srcmod.passages(conn, o["id"], rev)]
+        return out
+    if name == "follow_relations":
+        p = _project(conn, who, args.get("project"))
+        o = core.find_by_stable_id(conn, who, p["id"], str(args.get("id", "")))
+        if not o:
+            raise ApiError(404, "not_found", "No such record, or not permitted.")
+        nb = core.neighbourhood(conn, who, o["id"], max(1, min(int(args.get("depth") or 1), 2)), args.get("types") or None)
+        ids = list(nb["objects"])
+        objs = {str(r["id"]): r for r in rows(conn, "select id, stable_id, title, type_key from design_object where id = any(cast(:i as uuid[]))", i=ids)}
+        links = rows(conn, """select l.type_key, s.stable_id as source, d.stable_id as target from design_link l
+                              join design_object s on s.id=l.source_id join design_object d on d.id=l.target_id
+                              where l.id = any(cast(:i as uuid[]))""", i=nb["links"])
+        return {"root": o["stable_id"], "records": [{"id": v["stable_id"], "type": v["type_key"], "title": v["title"]} for v in objs.values()],
+                "relations": links, "truncated": nb["truncated"]}
+    if name == "list_models":
+        from .. import library
+        return {"models": [{"project": m["project_key"], "id": m["stable_id"], "kind": m["kind"], "title": m["title"],
+                            "approved_revision": m["approved_revision"]}
+                           for m in library.catalogue(conn, who, kind=args.get("kind"), approved_only=True)]}
+    if name == "get_model":
+        from .. import library
+        p = _project(conn, who, args.get("project"))
+        o = core.find_by_stable_id(conn, who, p["id"], str(args.get("id", "")))
+        if not o or o["type_key"] != "library_model":
+            raise ApiError(404, "not_found", "No such model, or not permitted.")
+        return library.agent_export(conn, who, o["id"], args.get("revision"))
+    raise ApiError(404, "unknown_tool", f"Unknown tool {name}.")
+
+
+def handle(conn_factory, who_handle: str, msg: dict) -> dict | None:
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        return {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
+                "serverInfo": {"name": "ontology-explorer (read-only)", "version": "0.2"}}}
+    if method in ("notifications/initialized", "initialized"):
+        return None
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}}
+    if method == "tools/call":
+        params = msg.get("params") or {}
+        with conn_factory() as conn:
+            who = core.get_actor(conn, who_handle)
+            try:
+                out = call_tool(conn, who, params.get("name"), params.get("arguments") or {})
+                return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(out, default=str)}]}}
+            except ApiError as e:
+                return {"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": f"{e.code}: {e.message}"}]}}
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+
+def serve(identity: str) -> None:
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            print(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}), flush=True)
+            continue
+        out = handle(tx, identity, msg)
+        if out is not None:
+            print(json.dumps(out, default=str), flush=True)
+
+
+def parity(conn: Connection, actor: dict, project_id) -> dict:
+    """MCP results must match the HTTP API for the same identity; invalid IDs fail; revocation takes effect at once."""
+    from . import retrieval
+    p = core.load_project(conn, actor, project_id)
+    if core.role_in(conn, actor, p["workspace_id"]) != "owner":
+        raise ApiError(403, "owner_only", "Only a workspace owner can run the parity test.")
+    checks = []
+
+    def add(label, ok, detail=""):
+        checks.append({"label": label, "passed": bool(ok), "detail": detail})
+    qs = ["Can a property manager authorise an emergency repair for €3,200?", "What is FixIt's emergency call-out rate?",
+          "What did the support agent tell the tenant about approving the plumber?"]
+    for h in ("svc-support-agent", "dps-support", "dps-finance"):
+        who = core.get_actor(conn, h)
+        for q in qs:
+            api = {x["source"] for x in retrieval.retrieve(conn, who, p["id"], q)["passages"]}
+            via = {x["source"] for x in call_tool(conn, who, "search", {"project": p["key"], "query": q})["passages"]}
+            add(f"{h}: same sources for “{q[:40]}…”", api == via, f"API {sorted(api)} / MCP {sorted(via)}")
+    who = core.get_actor(conn, "svc-support-agent")
+    for bad in ("SRC-999", "SRC-007"):
+        try:
+            call_tool(conn, who, "get_record", {"project": p["key"], "id": bad})
+            add(f"get_record {bad} is refused for the agent", False, "returned a record")
+        except ApiError as e:
+            add(f"get_record {bad} is refused for the agent", e.code == "not_found", e.code)
+    # revocation inside a savepoint, rolled back afterwards
+    sp = conn.begin_nested()
+    try:
+        g = row(conn, """select g.id, o.stable_id from object_grant g join design_object o on o.id=g.object_id join app_user u on u.id=g.user_id
+                         where o.project_id=:p and u.handle='svc-support-agent' and g.revoked_at is null and o.type_key='source' limit 1""", p=p["id"])
+        if g:
+            before = call_tool(conn, who, "get_record", {"project": p["key"], "id": g["stable_id"]})
+            conn.execute(__import__("sqlalchemy").text("update object_grant set revoked_at=now() where id=:i"), dict(i=g["id"]))
+            try:
+                call_tool(conn, who, "get_record", {"project": p["key"], "id": g["stable_id"]})
+                add(f"After revoking {g['stable_id']}, MCP refuses it", False, "still returned")
+            except ApiError:
+                add(f"After revoking {g['stable_id']}, MCP refuses it", bool(before))
+        else:
+            add("Revocation test (agent has no grant to revoke)", True, "skipped: no live grant")
+    finally:
+        sp.rollback()
+    res = {"ok": sum(c["passed"] for c in checks), "total": len(checks), "passed": all(c["passed"] for c in checks), "checks": checks}
+    row(conn, "insert into lab_event(project_id, user_id, kind, payload) values (:p,:u,'mcp_parity',cast(:pl as jsonb)) returning id",
+        p=p["id"], u=actor["id"], pl=jsonb(res))
+    return res
+
+
+def latest_parity(conn, project_id):
+    r = row(conn, "select payload from lab_event where project_id=:p and kind='mcp_parity' order by created_at desc limit 1", p=project_id)
+    return r["payload"] if r else None
+
+
+if __name__ == "__main__":
+    serve(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("EXPLORER_MCP_IDENTITY", "svc-support-agent"))

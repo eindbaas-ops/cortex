@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from sqlalchemy.engine import Connection
 
-from .core import dependency_cycles, get_state, load_project
+from .core import dependency_cycles, get_state, hidden_ids, load_project
 from .db import rows
 from .evidence import coverage
 
@@ -12,22 +12,25 @@ def daily_review(conn: Connection, actor: dict, project_id, since=None) -> dict:
     p = load_project(conn, actor, project_id)
     state = get_state(conn, actor, project_id)
     since = since or state.get("last_seen_at")
+    hid = [str(x) for x in hidden_ids(conn, actor, p["workspace_id"])]
     changed = rows(conn, """
         select e.id, e.action, e.target_kind, e.target_id, e.summary, e.reason, e.created_at, u.handle as actor
         from audit_event e left join app_user u on u.id=e.actor_id
         where e.project_id=:p and e.action not in ('position') and (cast(:since as timestamptz) is null or e.created_at > cast(:since as timestamptz))
-        order by e.created_at desc, e.id desc limit 40""", p=p["id"], since=since)
+          and not (e.target_id = any(cast(:hid as uuid[]))) and not exists (select 1 from design_link dl where dl.id = e.target_id and (dl.source_id = any(cast(:hid as uuid[])) or dl.target_id = any(cast(:hid as uuid[]))))
+        order by e.created_at desc, e.id desc limit 40""", p=p["id"], since=since, hid=hid)
     questions = rows(conn, """
         select o.id, o.stable_id, o.title, o.type_key, o.status, q.question from design_object o
         cross join lateral jsonb_array_elements_text(coalesce(o.attributes->'open_questions', '[]'::jsonb)) as q(question)
-        where o.project_id=:p and o.retired_at is null order by o.stable_id""", p=p["id"])
+        where o.project_id=:p and o.retired_at is null and not (o.id = any(cast(:hid as uuid[]))) order by o.stable_id""", p=p["id"], hid=hid)
     decisions = rows(conn, """select id, stable_id, title, type_key, status, attributes->>'question' as question from design_object
                               where project_id=:p and type_key='decision' and status in ('open','draft','proposed') and retired_at is null
                               order by stable_id""", p=p["id"])
     proposed_links = rows(conn, """
         select l.id, l.type_key, l.rationale, lt.label, s.id as source_id, s.stable_id as source, d.id as target_id, d.stable_id as target
         from design_link l join link_type lt on lt.key=l.type_key join design_object s on s.id=l.source_id join design_object d on d.id=l.target_id
-        where l.project_id=:p and l.confidence='inferred' and l.retired_at is null order by s.stable_id""", p=p["id"])
+        where l.project_id=:p and l.confidence='inferred' and l.retired_at is null
+          and not (s.id = any(cast(:hid as uuid[]))) and not (d.id = any(cast(:hid as uuid[]))) order by s.stable_id""", p=p["id"], hid=hid)
     pending = rows(conn, """
         select f.id, f.stable_id, f.title, b.version_no as latest_version, b.approved_at,
                (select count(*) from audit_event e where e.project_id=f.project_id and e.created_at > b.approved_at

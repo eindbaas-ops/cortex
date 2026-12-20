@@ -387,6 +387,12 @@ def run(remove: bool = False) -> None:
             seed_composer(conn, ramon, ws)
             seed_catalog(conn, ramon, ws)
             print("Seeded example workspace", EXAMPLE_SLUG)
+        from .lab import delta_seed
+        if not scalar(conn, "select 1 from workspace where slug=:s", s=delta_seed.SLUG):
+            delta_seed.seed(conn, ramon)
+            print("Seeded fictional case", delta_seed.SLUG)
+        else:
+            delta_seed.seed(conn, ramon)  # idempotent: ensures personas and memberships
         iso_fresh = not scalar(conn, "select 1 from workspace where slug=:s", s=ISOLATED_SLUG)
         iws = ensure_workspace(conn, ISOLATED_SLUG, "Example · Isolated client", "client", True, [(auditor, "owner")])
         if iso_fresh:

@@ -1,5 +1,6 @@
 """Test fixtures: a disposable database (explorer_test) rebuilt from migrations and the seed for each run."""
 import os
+import sys
 import subprocess
 from pathlib import Path
 
@@ -20,7 +21,7 @@ def fresh_database():
         c.execute("create database explorer_test")
     os.environ["EXPLORER_DB_NAME"] = "explorer_test"
     os.environ["EXPLORER_CATALOG_DSN"] = f"postgresql://explorer_catalog_ro@127.0.0.1:{port}/explorer_test"
-    subprocess.run(["python3", "-m", "alembic", "upgrade", "head"], cwd=BACKEND, check=True)
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=BACKEND, check=True)
     from ontology_explorer import seed
     seed.run()
     yield

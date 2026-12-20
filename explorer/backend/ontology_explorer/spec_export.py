@@ -58,8 +58,8 @@ def collect_scope(conn: Connection, feature: dict) -> tuple[list[dict], list[dic
                 q.append(other)
     objs = rows(conn, """select id, stable_id, type_key, revision_no, visibility, design_state from design_object
                          where id = any(:ids) order by stable_id""", ids=list(seen))
-    private = [o for o in objs if o["visibility"] == "private"]
-    objs = [o for o in objs if o["visibility"] != "private"]
+    private = [o for o in objs if o["visibility"] in ("private", "restricted")]
+    objs = [o for o in objs if o["visibility"] not in ("private", "restricted")]
     ids = [o["id"] for o in objs]
     links = rows(conn, """select id, revision_no from design_link where retired_at is null
                           and source_id = any(:ids) and target_id = any(:ids) order by id""", ids=ids)

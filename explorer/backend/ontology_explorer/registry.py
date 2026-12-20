@@ -50,7 +50,13 @@ class LinkType:
     source_types: tuple[str, ...]
     target_types: tuple[str, ...]
     acyclic: bool = False
+    # at most this many live links of this type may leave one source object (None = unbounded)
+    max_out: int | None = None
 
+
+DATE = {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+LIFECYCLE = {"enum": ["draft", "reviewed", "approved", "superseded", "archived"]}
+BIG = {"type": "string", "maxLength": 500000}
 
 OBJECT_TYPES: list[ObjectType] = [
     # business
@@ -107,6 +113,62 @@ OBJECT_TYPES: list[ObjectType] = [
     ObjectType("model", "automation", "Model", "MDL", schema({
         "provider": STR, "selection": STR, "fallback": STR,
     }), ("provider", "selection", "fallback")),
+    # knowledge (context engineering)
+    ObjectType("concept", "knowledge", "Concept", "CON", schema({
+        "facet": {"enum": ["building_type", "process", "document_type", "sensitivity", "role", "general"]},
+        "pref_label_en": STR, "pref_label_nl": STR, "alt_en": STR_LIST, "alt_nl": STR_LIST,
+        "definition": STR, "examples": STR_LIST, "exclusions": STR_LIST, "scope_note": STR,
+        "top_concept": {"type": "boolean"}, "redirect_to": STR, "merged_from": STR_LIST,
+    }), ("facet", "pref_label_en", "pref_label_nl", "alt_en", "alt_nl", "definition", "examples", "exclusions", "scope_note")),
+    ObjectType("source", "knowledge", "Source", "SRC", schema({
+        "source_system": {"enum": ["slack", "gong", "drive", "notion", "pdf", "ticketing", "manual"]},
+        "external_id": STR, "external_revision": STR, "doc_type": STR, "owner": STR, "steward": STR,
+        "language": {"enum": ["en", "nl", "mixed"]}, "audience": STR_LIST,
+        "sensitivity": {"enum": ["public", "internal", "restricted"]},
+        "effective_from": DATE, "effective_to": DATE, "review_date": DATE,
+        "authority": {"enum": ["authoritative", "superseded", "informal", "duplicate", "reference", "unknown"]},
+        "lifecycle": LIFECYCLE, "verification": {"enum": ["unverified", "verified", "disputed"]},
+        "locator": STR, "content_sha256": STR, "ingestion_run": STR, "fixture": {"type": "boolean"},
+    }), ("doc_type", "owner", "steward", "language", "audience", "sensitivity", "effective_from", "effective_to",
+         "review_date", "authority", "lifecycle", "verification", "locator")),
+    ObjectType("claim", "knowledge", "Claim", "CLM", schema({
+        "claim_key": STR, "value": STR, "unit": STR, "kind": {"enum": ["claim", "interpretation"]},
+        "passage_ordinal": {"type": "integer"}, "source_revision": {"type": "integer"},
+        "verification": {"enum": ["unverified", "verified", "disputed"]}, "applies_to": STR,
+    }), ("claim_key", "value", "unit", "kind", "verification", "applies_to")),
+    ObjectType("artefact", "knowledge", "Artefact", "ART", schema({
+        "template": {"enum": ["discovery", "nav_tree", "policy", "procedure", "decision_record", "faq", "incident_lesson",
+                              "style_guide", "announcement", "data_dictionary", "metadata_template", "access_matrix",
+                              "vendor_escalation", "onboarding_kit", "fit_gap", "vendor_memo", "briefing", "escalation_route",
+                              "ownership", "other"]},
+        "body": {"type": "string", "maxLength": 100000}, "structured": {"type": ["object", "array"]},
+        "lifecycle": LIFECYCLE, "effective_from": DATE, "review_date": DATE, "learning_record": {"type": "boolean"},
+        "exercise_key": STR,
+    }), ("template", "body", "lifecycle", "effective_from", "review_date")),
+    ObjectType("case_item", "knowledge", "Case to classify", "CASE", schema({"text": STR, "lang": STR}), ("text",)),
+    # business ontology (Delta Property Services case)
+    ObjectType("building", "business", "Building", "BLD", schema({"address": STR, "units": {"type": "integer"}}), ("address", "units")),
+    ObjectType("supplier", "business", "Supplier", "SUP", schema({"trade": STR, "framework": {"type": "boolean"}}), ("trade", "framework")),
+    ObjectType("work_order", "business", "Work order", "WO", schema({
+        "ticket": STR, "amount_eur": {"type": "number"}, "priority": {"enum": ["emergency", "urgent", "planned"]},
+        "reported_at": STR, "missing": STR_LIST,
+    }), ("ticket", "amount_eur", "priority", "reported_at", "missing")),
+    ObjectType("policy", "business", "Policy", "POL", schema({
+        "rule": STR, "threshold_eur": {"type": "number"}, "effective_from": DATE, "effective_to": DATE, "lifecycle": LIFECYCLE,
+    }), ("rule", "threshold_eur", "effective_from", "effective_to", "lifecycle")),
+    ObjectType("role", "business", "Role", "ROLE", schema({"responsibilities": STR_LIST, "department": STR}), ("department", "responsibilities")),
+    ObjectType("approval", "business", "Approval step", "APR", schema({"limit_eur": {"type": "number"}, "condition": STR}), ("limit_eur", "condition")),
+    ObjectType("evidence_req", "business", "Required evidence", "EVR", schema({"kind": STR, "deadline": STR}), ("kind", "deadline")),
+    # model library
+    ObjectType("library_model", "modeling", "Model", "MOD", schema({
+        "kind": {"enum": ["er", "pg_schema", "process", "decision_tree", "architecture", "taxonomy", "ontology",
+                          "traceability", "n8n_workflow", "agent_workflow", "api_contract"]},
+        "format": {"enum": ["mermaid_er", "mermaid_flow", "sql_ddl", "json_graph", "n8n_json", "openapi_json", "generated"]},
+        "origin": {"enum": ["authored", "generated", "imported"]},
+        "source_text": BIG, "source_file": STR, "source_sha256": STR,
+        "generator": {"type": "object"}, "structure": {"type": "object"},
+        "lifecycle": LIFECYCLE, "provenance": STR, "model_version": STR,
+    }), ("kind", "format", "origin", "lifecycle", "provenance", "source_file")),
 ]
 
 ENG = ("feature", "story", "requirement", "criterion", "decision", "service", "test", "skill", "model")
@@ -114,7 +176,7 @@ ANY = tuple(t.key for t in OBJECT_TYPES)
 
 LINK_TYPES: list[LinkType] = [
     LinkType("part_of", "is part of", "contains", "Scope membership of a story, requirement or decision in a feature.",
-             ("story", "requirement", "decision", "question", "process"), ("feature",)),
+             ("story", "requirement", "decision", "question", "process", "building"), ("feature", "building")),
     LinkType("derives_from", "derives from", "gives rise to", "A requirement or story exists because of the target.",
              ("requirement", "story", "feature", "question"), ("story", "stakeholder", "objective", "feature", "question", "requirement")),
     LinkType("requested_by", "requested by", "requested", "The stakeholder who asked for it.",
@@ -145,6 +207,38 @@ LINK_TYPES: list[LinkType] = [
              ("question",), ENG),
     LinkType("supersedes", "supersedes", "is superseded by", "Replaces an earlier object of the same type.",
              ANY, ANY),
+    # vocabulary and knowledge
+    LinkType("broader", "is narrower than", "is broader than", "Concept hierarchy (a narrower kind of the target).",
+             ("concept",), ("concept",), acyclic=True),
+    LinkType("related", "is related to", "is related to", "Associative relation between concepts (not hierarchy).",
+             ("concept",), ("concept",)),
+    LinkType("classified_as", "is a", "classifies", "Classification of a real object or source by a concept.",
+             tuple(k for k in ANY if k not in ("concept", "library_model")), ("concept",)),
+    LinkType("extracted_from", "is extracted from", "contains claim", "A claim or interpretation and the source passage it comes from.",
+             ("claim",), ("source",), max_out=1),
+    LinkType("cites", "cites", "is cited by", "An artefact, policy or claim that relies on a source.",
+             ("artefact", "policy", "claim", "requirement", "question"), ("source",)),
+    LinkType("duplicate_of", "is a duplicate of", "has duplicate", "Same content held in another place.",
+             ("source",), ("source",), max_out=1),
+    LinkType("owns", "owns", "is owned by", "Accountability for an object (who decides about it).",
+             ("role",), ("policy", "source", "artefact", "process", "building", "supplier", "concept")),
+    LinkType("stewards", "stewards", "is stewarded by", "Day-to-day upkeep of content (not accountability).",
+             ("role",), ("policy", "source", "artefact", "concept")),
+    LinkType("located_in", "is located in", "has work order", "The building a work order concerns.",
+             ("work_order",), ("building",), max_out=1),
+    LinkType("supplied_by", "is supplied by", "supplies", "The supplier carrying out the work.",
+             ("work_order",), ("supplier",), max_out=1),
+    LinkType("requires_approval_from", "requires approval from", "approves", "Who must approve before work goes ahead.",
+             ("work_order", "policy", "approval"), ("role",)),
+    LinkType("requires_evidence", "requires", "is required by", "Evidence that must accompany the work or decision.",
+             ("work_order", "policy", "approval"), ("evidence_req",)),
+    LinkType("governs", "governs", "is governed by", "A policy that applies to a process, approval or work order.",
+             ("policy",), ("process", "approval", "work_order")),
+    # model library
+    LinkType("model_depends_on", "depends on model", "is a dependency of model", "One model builds on another.",
+             ("library_model",), ("library_model",), acyclic=True),
+    LinkType("models", "describes", "is described by", "The design objects a model represents (and the requirements it serves).",
+             ("library_model",), tuple(k for k in ANY if k != "library_model")),
 ]
 
 OBJECT_TYPE_BY_KEY = {t.key: t for t in OBJECT_TYPES}
@@ -152,7 +246,7 @@ LINK_TYPE_BY_KEY = {t.key: t for t in LINK_TYPES}
 
 # Link types followed when collecting a feature's specification scope for a baseline.
 SPEC_LINKS = {"part_of", "derives_from", "requested_by", "demonstrates", "verifies", "implements", "satisfies",
-              "affects", "needs_data", "reads", "writes", "has_column", "flows_to", "depends_on", "informs"}
+              "affects", "needs_data", "reads", "writes", "has_column", "flows_to", "depends_on", "informs", "cites"}
 # Link types that carry impact from data towards requirements and tests.
 IMPACT_LINKS = {"needs_data", "reads", "writes", "has_column", "implements", "demonstrates", "verifies",
                 "depends_on", "satisfies", "flows_to"}
@@ -186,6 +280,7 @@ def registry_json() -> dict:
             for t in OBJECT_TYPES],
         "link_types": [
             {"key": l.key, "label": l.label, "inverse_label": l.inverse_label, "description": l.description,
-             "source_types": list(l.source_types), "target_types": list(l.target_types), "acyclic": l.acyclic}
+             "source_types": list(l.source_types), "target_types": list(l.target_types), "acyclic": l.acyclic,
+             "max_out": l.max_out}
             for l in LINK_TYPES],
     }

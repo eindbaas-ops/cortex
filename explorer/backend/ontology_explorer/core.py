@@ -57,6 +57,31 @@ def audit(conn: Connection, actor: dict, workspace_id, project_id, action: str, 
             s=summary[:500], r=reason, pl=jsonb(payload or {}))
 
 
+def visible_sql(alias: str = "o", user_param: str = "u") -> str:
+    """SQL predicate: the acting user may read this object. Restricted objects need a live grant, unless the
+    actor owns the workspace (privileged diagnostics). Deny by default."""
+    a, u = alias, user_param
+    return (f"({a}.visibility <> 'restricted' or exists (select 1 from membership mm where mm.workspace_id={a}.workspace_id "
+            f"and mm.user_id=:{u} and mm.role='owner') or exists (select 1 from object_grant gg where gg.object_id={a}.id "
+            f"and gg.user_id=:{u} and gg.revoked_at is null))")
+
+
+def can_read(conn: Connection, actor: dict, o: dict) -> bool:
+    if o.get("visibility") != "restricted":
+        return True
+    if role_in(conn, actor, o["workspace_id"]) == "owner":
+        return True
+    return bool(scalar(conn, "select 1 from object_grant where object_id=:o and user_id=:u and revoked_at is null",
+                       o=o["id"], u=actor["id"]))
+
+
+def hidden_ids(conn: Connection, actor: dict, workspace_id) -> set:
+    """Restricted objects in a workspace that this actor may not read."""
+    return {r["id"] for r in rows(conn, f"""select o.id from design_object o where o.workspace_id=:w
+                                            and o.visibility='restricted' and not {visible_sql('o')}""",
+                                  w=workspace_id, u=actor["id"])}
+
+
 # ---------------------------------------------------------------- workspaces and projects
 
 def list_workspaces(conn: Connection, actor: dict) -> list[dict]:
@@ -65,19 +90,22 @@ def list_workspaces(conn: Connection, actor: dict) -> list[dict]:
                         order by case w.kind when 'research' then 0 when 'venture' then 1 when 'client' then 2 else 3 end,
                                  w.name""", u=actor["id"])
     for ws in wss:
-        ws["projects"] = rows(conn, """
+        hid = [str(x) for x in hidden_ids(conn, actor, ws["id"])]
+        ws["projects"] = rows(conn, f"""
             select p.id, p.key, p.name, p.purpose, p.next_decision, p.updated_at,
-                   (select count(*) from design_object o where o.project_id=p.id and o.retired_at is null) as object_count,
+                   (select count(*) from design_object o where o.project_id=p.id and o.retired_at is null and {visible_sql('o')}) as object_count,
                    (select max(e.created_at) from audit_event e where e.project_id=p.id) as last_change_at,
                    (select e.summary from audit_event e where e.project_id=p.id and e.action <> 'position'
+                      and not (e.target_id = any(cast(:hid as uuid[]))) and not exists (select 1 from design_link dl where dl.id = e.target_id and (dl.source_id = any(cast(:hid as uuid[])) or dl.target_id = any(cast(:hid as uuid[]))))
                       order by e.created_at desc, e.id desc limit 1) as last_change,
                    s.last_view, s.selected_id, s.last_seen_at
             from project p left join user_project_state s on s.project_id=p.id and s.user_id=:u
-            where p.workspace_id=:w and not p.archived order by p.updated_at desc""", w=ws["id"], u=actor["id"])
+            where p.workspace_id=:w and not p.archived order by p.updated_at desc""", w=ws["id"], u=actor["id"], hid=hid)
         for p in ws["projects"]:
             pts = rows(conn, """select o.id, np.x, np.y, ot.family from design_object o join object_type ot on ot.key=o.type_key
                                 left join node_position np on np.object_id=o.id and np.project_id=o.project_id and np.view_key='map'
-                                where o.project_id=:p and o.retired_at is null order by o.stable_id""", p=p["id"])
+                                where o.project_id=:p and o.retired_at is null and not (o.id = any(cast(:hid as uuid[])))
+                                order by o.stable_id""", p=p["id"], hid=hid)
             idx = {r["id"]: i for i, r in enumerate(pts)}
             for i, r in enumerate(pts):
                 if r["x"] is None:
@@ -164,13 +192,16 @@ def load_object(conn: Connection, actor: dict, object_id, write: bool = False, f
     if not o:
         raise ApiError(404, "not_found", "Object not found.")
     require_workspace(conn, actor, o["workspace_id"], write)
+    if not can_read(conn, actor, o):
+        # Same answer as a missing object: a restricted record's existence is not confirmed.
+        raise ApiError(404, "not_found", "Object not found.")
     return o
 
 
 def find_by_stable_id(conn: Connection, actor: dict, project_id, stable_id: str) -> dict | None:
     load_project(conn, actor, project_id)
-    return row(conn, f"select {OBJECT_COLS} from design_object o where o.project_id=:p and o.stable_id=:s",
-               p=project_id, s=stable_id)
+    return row(conn, f"select {OBJECT_COLS} from design_object o where o.project_id=:p and o.stable_id=:s and {visible_sql('o')}",
+               p=project_id, s=stable_id, u=actor["id"])
 
 
 def create_object(conn: Connection, actor: dict, project_id, type_key: str, title: str,
@@ -272,15 +303,15 @@ def restore_object(conn: Connection, actor: dict, object_id) -> dict:
 
 def object_detail(conn: Connection, actor: dict, object_id) -> dict:
     o = load_object(conn, actor, object_id)
-    o["links"] = rows(conn, """
+    o["links"] = rows(conn, f"""
         select l.id, l.type_key, l.confidence, l.rationale, l.evidence_note, l.lock_version, l.revision_no,
                case when l.source_id = :o then 'out' else 'in' end as direction,
                case when l.source_id = :o then lt.label else lt.inverse_label end as label,
                x.id as other_id, x.stable_id as other_stable_id, x.title as other_title, x.type_key as other_type
         from design_link l join link_type lt on lt.key = l.type_key
         join design_object x on x.id = case when l.source_id = :o then l.target_id else l.source_id end
-        where (l.source_id = :o or l.target_id = :o) and l.retired_at is null
-        order by direction desc, lt.key, x.stable_id""", o=o["id"])
+        where (l.source_id = :o or l.target_id = :o) and l.retired_at is null and {visible_sql('x')}
+        order by direction desc, lt.key, x.stable_id""", o=o["id"], u=actor["id"])
     o["revisions"] = rows(conn, """select r.revision_no, r.title, r.status, r.attributes, r.reason, r.created_at,
                                    u.handle as actor from object_revision r left join app_user u on u.id = r.actor_id
                                    where r.object_id = :o order by r.revision_no desc""", o=o["id"])
@@ -364,6 +395,13 @@ def create_link(conn: Connection, actor: dict, type_key: str, source_id, target_
         raise ApiError(409, "duplicate_link", f"{src['stable_id']} already {lt.label} {dst['stable_id']}.")
     if confidence not in ("confirmed", "inferred"):
         raise ApiError(422, "invalid_confidence", "confidence is confirmed or inferred")
+    if lt.max_out is not None:
+        n_out = scalar(conn, "select count(*) from design_link where type_key=:t and source_id=:s and retired_at is null",
+                       t=type_key, s=src["id"])
+        if n_out >= lt.max_out:
+            raise ApiError(422, "cardinality",
+                           f"{src['stable_id']} can have at most {lt.max_out} '{lt.label}' link"
+                           f"{'' if lt.max_out == 1 else 's'}. Remove the existing one first.")
     warnings = []
     if lt.acyclic:
         back = find_path(conn, dst["id"], src["id"], type_key)
@@ -441,10 +479,12 @@ def project_graph(conn: Connection, actor: dict, project_id, view_key: str = "ma
     p = load_project(conn, actor, project_id)
     objs = rows(conn, f"""select {OBJECT_COLS}, np.x, np.y, np.pinned from design_object o
                           left join node_position np on np.object_id=o.id and np.project_id=o.project_id and np.view_key=:v
-                          where o.project_id=:p {'' if include_retired else 'and o.retired_at is null'}
-                          order by o.stable_id""", p=p["id"], v=view_key)
-    links = rows(conn, f"""select {LINK_COLS}, lt.label, lt.inverse_label from design_link l
+                          where o.project_id=:p {'' if include_retired else 'and o.retired_at is null'} and {visible_sql('o')}
+                          order by o.stable_id""", p=p["id"], v=view_key, u=actor["id"])
+    vis = {o["id"] for o in objs}
+    links = [l for l in rows(conn, f"""select {LINK_COLS}, lt.label, lt.inverse_label from design_link l
                            join link_type lt on lt.key=l.type_key where l.project_id=:p and l.retired_at is null""", p=p["id"])
+             if l["source_id"] in vis and l["target_id"] in vis]
     return {"project": p, "objects": objs, "links": links, "cycles": dependency_cycles(conn, p["id"])}
 
 
@@ -470,6 +510,7 @@ def unpin_positions(conn: Connection, actor: dict, project_id, view_key: str) ->
 
 def neighbourhood(conn: Connection, actor: dict, object_id, depth: int = 1, link_types: list[str] | None = None) -> dict:
     o = load_object(conn, actor, object_id)
+    hidden = hidden_ids(conn, actor, o["workspace_id"])
     depth = max(1, min(depth, MAX_TRAVERSAL_DEPTH))
     seen = {o["id"]: 0}
     edges = {}
@@ -482,8 +523,10 @@ def neighbourhood(conn: Connection, actor: dict, object_id, depth: int = 1, link
                                     and l.retired_at is null and l.workspace_id=:w""", n=n, w=o["workspace_id"]):
                 if link_types and l["type_key"] not in link_types:
                     continue
-                edges[l["id"]] = l
                 other = l["target_id"] if l["source_id"] == n else l["source_id"]
+                if other in hidden:
+                    continue
+                edges[l["id"]] = l
                 if other not in seen:
                     if len(seen) >= MAX_TRAVERSAL_NODES:
                         truncated = True
@@ -508,6 +551,7 @@ def impact(conn: Connection, actor: dict, object_id, max_depth: int = MAX_TRAVER
                "satisfies", "part_of"}
     OUTBOUND = {"implements"}
     TERMINAL = {"feature", "objective", "stakeholder"}  # reported as affected, not expanded further
+    hidden = hidden_ids(conn, actor, o["workspace_id"])
     results: dict = {}
     q = deque([(o["id"], 0, [], True)])
     visited = {o["id"]}
@@ -526,7 +570,7 @@ def impact(conn: Connection, actor: dict, object_id, max_depth: int = MAX_TRAVER
                 other, verb = l["target_id"], l["inverse_label"]
             else:
                 continue
-            if other in visited:
+            if other in visited or other in hidden:
                 continue
             if len(visited) >= MAX_TRAVERSAL_NODES:
                 truncated = True
@@ -608,7 +652,7 @@ def search(conn: Connection, actor: dict, q: str, project_id=None, limit: int = 
                w.name as workspace_name, o.attributes->>'logical_id' as logical_id
         from design_object o join project p on p.id=o.project_id join workspace w on w.id=o.workspace_id
         join membership m on m.workspace_id=o.workspace_id and m.user_id=:u
-        where o.retired_at is null {extra}
+        where o.retired_at is null {extra} and {visible_sql('o')}
           and (o.title ilike :q or o.stable_id = :qs or o.stable_id ilike :q or o.attributes->>'logical_id' ilike :q
                or o.attributes::text ilike :q)
         order by (o.stable_id = :qs) desc, (o.title ilike :q) desc, o.stable_id limit :lim""", **params)
