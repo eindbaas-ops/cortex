@@ -59,7 +59,9 @@ public final class ComposerAPI {
         let parts = r.path.dropFirst("/api/v1/".count).split(separator: "/").map(String.init)
         do {
             switch (r.method, parts.first ?? "") {
-            case ("GET", "health"): return .json(["ok": "true", "api": Self.version])
+            case ("GET", "health"):
+                // `database` lets a client (the CORTEX app) check that this server uses its database.
+                return .json(["ok": "true", "api": Self.version, "database": ComposerLinks.databaseID(path: store.db.path)])
             case ("POST", "pair"): return try pair(r)
             default: break
             }

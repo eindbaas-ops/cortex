@@ -979,6 +979,11 @@ test("composer API: hosts, origins, pairing, saves without overwriting, no publi
     check(call("POST", "/api/v1/pair", ["code": "x"], headers: ["Origin": "https://evil.example"]).0 == 403, "cross-origin write refused")
     check(call("GET", "/api/v1/me").0 == 401, "no token, no access")
 
+    // Health names the database, so the app can tell when another process (with another database) holds the port.
+    let health = call("GET", "/api/v1/health").1
+    check(health["database"] as? String == ComposerLinks.databaseID(path: store.db.path), "health names this database")
+    check(ComposerLinks.databaseID(path: store.db.path) != ComposerLinks.databaseID(path: "/tmp/other.sqlite"), "different databases differ")
+
     // Pairing codes work once.
     let auth = APIAuth(store: store)
     let code = try auth.pairingCode()

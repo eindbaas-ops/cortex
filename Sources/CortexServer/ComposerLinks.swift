@@ -16,6 +16,30 @@ public enum ComposerLinks {
         ((try? store.setting(portSetting)) ?? nil).flatMap { UInt16($0) } ?? defaultPort
     }
 
+    /// A short, stable fingerprint of a database file (not its path, which stays private).
+    public static func databaseID(path: String) -> String {
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        return String(APIAuth.sha(resolved).prefix(16))
+    }
+
+    /// What is listening on the Composer port, if anything: nil when nothing answers, otherwise
+    /// whether it serves the database at `path`. Blocks for at most `timeout` seconds.
+    public static func probe(port: UInt16, databasePath: String, timeout: TimeInterval = 1.5) -> Bool? {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/api/v1/health") else { return nil }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.setValue("127.0.0.1:\(port)", forHTTPHeaderField: "Host")
+        let done = DispatchSemaphore(value: 0)
+        final class Box: @unchecked Sendable { var value: Bool?? }
+        let box = Box()
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            defer { done.signal() }
+            guard let data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return }
+            box.value = .some(obj["database"] == databaseID(path: databasePath))
+        }.resume()
+        _ = done.wait(timeout: .now() + timeout + 0.5)
+        return box.value ?? nil
+    }
+
     /// A Composer URL with a fresh pairing code and the given context.
     public static func url(store: RecordStore, context: [(String, String)] = [], pair: Bool = true) throws -> URL {
         var items = context

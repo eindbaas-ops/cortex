@@ -51,7 +51,7 @@ All under `/api/v1/`, JSON in and out, a session token required except for `heal
 
 | Route | Purpose |
 |---|---|
-| `GET health` | `{"ok": "true", "api": "1"}` |
+| `GET health` | `{"ok": "true", "api": "1", "database": "<16 hex>"}`: `database` fingerprints the database file, so the app can tell when the server on the port uses another database |
 | `POST pair` `{code, name}` | `201 {token}`; 401 for an unknown, used or expired code |
 | `GET me` | API version and whether an agent command is configured |
 | `GET vocabulary` | Kinds with their fields, relations, epistemic statuses |

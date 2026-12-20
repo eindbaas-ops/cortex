@@ -47,8 +47,35 @@ final class WebComposer {
     /// Opens Composer in the default browser. Context: mode/text/title/url/file, open, article.
     @discardableResult
     func open(store: RecordStore, context: [(String, String)] = []) -> Bool {
+        if let problem = serverProblem(store: store) {
+            AppModelHolder.shared?.message = problem
+            return false
+        }
         guard let url = try? ComposerLinks.url(store: store, context: context) else { return false }
         return NSWorkspace.shared.open(url)
+    }
+
+    /// When this app is not the one serving Composer, checks that whatever answers on the port uses
+    /// this database: otherwise its pairing codes would never be found and every link would "expire".
+    private func serverProblem(store: RecordStore) -> String? {
+        guard host == nil else { return nil }
+        let port = ComposerLinks.port(store)
+        switch ComposerLinks.probe(port: port, databasePath: store.db.path) {
+        case .some(true):
+            return nil
+        case .some(false):
+            return """
+            Composer can't open: another CORTEX process is using port \(port) with a different (or older) database, \
+            so this app's pairing links would be refused. It is often a `cortex serve` left running.
+
+            Find it with:  lsof -nP -iTCP:\(port) -sTCP:LISTEN
+            Quit it (or kill its PID), then quit and reopen CORTEX.
+            """
+        case .none:
+            // Nothing is listening: the server stopped or never started. Try once more.
+            start(store: store)
+            return host == nil ? "Composer's server could not start on port \(port).\n\(lastError ?? "")" : nil
+        }
     }
 }
 
