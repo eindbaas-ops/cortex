@@ -37,11 +37,10 @@ struct ChannelsSection: View {
                             if let url = c.composeURL(text) {
                                 Button("Open in \(c.title)") { NSWorkspace.shared.open(url) }.disabled(!ready)
                             }
-                            Button(copied == c ? "Copied" : "Copy") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(text, forType: .string)
-                                copied = c
+                            if let url = c.pasteURL {
+                                Button("Copy and Open \(c.title)") { copy(text, c); NSWorkspace.shared.open(url) }.disabled(!ready)
                             }
+                            Button(copied == c ? "Copied" : "Copy") { copy(text, c) }
                             .disabled(!ready)
                             if let limit = c.limit, text.count > limit {
                                 Text("\(text.count - limit) characters too long").font(.caption).foregroundStyle(.orange)
@@ -54,6 +53,12 @@ struct ChannelsSection: View {
         }
         .onAppear(perform: load)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in load() }
+    }
+
+    private func copy(_ text: String, _ c: Channel) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copied = c
     }
 
     /// Texts are edited in the browser, so they are read again whenever CORTEX comes to the front.

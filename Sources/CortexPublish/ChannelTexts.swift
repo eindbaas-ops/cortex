@@ -4,7 +4,7 @@ import Foundation
 /// Where a piece can be announced besides Convergency. CORTEX has no account on any of them: it prepares a text and
 /// opens the channel's own window with it, where you are signed in and press the button yourself.
 public enum Channel: String, CaseIterable, Codable, Sendable, Identifiable {
-    case linkedin, x, bluesky, threads, newsletter
+    case linkedin, x, substack, bluesky, threads
 
     public var id: String { rawValue }
 
@@ -14,7 +14,7 @@ public enum Channel: String, CaseIterable, Codable, Sendable, Identifiable {
         case .x: "X"
         case .bluesky: "Bluesky"
         case .threads: "Threads"
-        case .newsletter: "Newsletter or Substack"
+        case .substack: "Substack"
         }
     }
 
@@ -25,7 +25,7 @@ public enum Channel: String, CaseIterable, Codable, Sendable, Identifiable {
         case .x: 280
         case .bluesky: 300
         case .threads: 500
-        case .newsletter: nil
+        case .substack: nil
         }
     }
 
@@ -37,12 +37,15 @@ public enum Channel: String, CaseIterable, Codable, Sendable, Identifiable {
         case .x: base = "https://x.com/intent/post?text="
         case .bluesky: base = "https://bsky.app/intent/compose?text="
         case .threads: base = "https://www.threads.com/intent/post?text="
-        case .newsletter: return nil
+        case .substack: return nil
         }
         let safe = CharacterSet.alphanumerics.intersection(CharacterSet(charactersIn: Unicode.Scalar(0)..<Unicode.Scalar(128)))
             .union(CharacterSet(charactersIn: "-._~"))
         return text.addingPercentEncoding(withAllowedCharacters: safe).flatMap { URL(string: base + $0) }
     }
+
+    /// Where to paste the text, for a channel that cannot be opened with it filled in.
+    public var pasteURL: URL? { self == .substack ? URL(string: "https://substack.com/home") : nil }
 
     /// A first version from the piece itself. Short posts use only your own words: quoted passages, headings,
     /// citations and private %% comments are left out.
@@ -54,7 +57,7 @@ public enum Channel: String, CaseIterable, Codable, Sendable, Identifiable {
         switch self {
         case .linkedin:
             return Self.cut(([title, abstract] + own.prefix(4)).filter { !$0.isEmpty }.joined(separator: "\n\n"), 2600) + link
-        case .newsletter:
+        case .substack:
             let text = all.map { $0.replacingOccurrences(of: #"(?m)^(#+ *|> ?)"#, with: "", options: .regularExpression) }
             return ([title, abstract] + text).filter { !$0.isEmpty }.joined(separator: "\n\n") + link
         case .x, .bluesky, .threads:
