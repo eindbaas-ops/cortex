@@ -488,6 +488,22 @@ def test_run(pid: str, body: TestRunIn, handle: str = A):
     return run(handle, codebase.import_test_run, pid, body.model_dump())
 
 
+@router.get("/api/writing")
+def writing_pieces(handle: str = A):
+    """CORTEX's pieces, read-only. Only for a person who owns a real (non-example) workspace: it is their own writing."""
+    from . import writing
+
+    def f(conn, actor):
+        from .db import scalar
+        owns = scalar(conn, """select 1 from membership m join workspace w on w.id=m.workspace_id join app_user u on u.id=m.user_id
+                               where m.user_id=:u and m.role='owner' and not w.is_example and u.kind='person' and not u.simulated limit 1""",
+                      u=actor["id"])
+        if not owns:
+            raise ApiError(403, "owner_only", "Writing shows the owner's own CORTEX pieces.")
+        return writing.pieces(conn, actor)
+    return run(handle, f)
+
+
 @router.post("/api/connectors/{cid}/faults")
 def connector_faults(cid: str, body: FaultsIn, handle: str = A):
     return run(handle, ingest.set_faults, cid, body.faults, body.credential_state)

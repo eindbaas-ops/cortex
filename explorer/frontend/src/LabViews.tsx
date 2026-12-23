@@ -596,7 +596,7 @@ function Ask() {
   const P = useProject();
   const { toast } = useApp();
   const [q, setQ] = useState(P.params.get("q") || "");
-  const [who, setWho] = useState("dps-ops");
+  const [who, setWho] = useState(P.project.workspace_slug === "example-delta" ? "dps-ops" : "");
   const [asOf, setAsOf] = useState("");
   const [label, setLabel] = useState("");
   const [diag, setDiag] = useState(false);
@@ -620,7 +620,7 @@ function Ask() {
         {isOwner && <label className="small row gap" title="Show what was hidden from this identity. Owners only."><input type="checkbox" checked={diag} onChange={(e) => setDiag(e.target.checked)} /> diagnostics</label>}
         <button className="btn btn-primary" onClick={go} disabled={busy || !q.trim()}>{busy ? "Searching…" : "Ask"}</button>
       </div>
-      {isOwner && <p className="muted small">Asking as a persona previews what that simulated identity would see. The server applies its permissions, not yours.</p>}
+      {isOwner && P.project.workspace_slug === "example-delta" && <p className="muted small">Asking as a persona previews what that simulated identity would see. The server applies its permissions, not yours.</p>}
       {r && (
         <>
           <div className="row gap"><span className="muted small">Saved as run {r.run_id?.slice(0, 8)}</span>

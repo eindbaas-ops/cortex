@@ -437,3 +437,13 @@ tr.clickable { cursor: pointer; }
   .project, .project.inspector-collapsed { grid-template-columns: 0 minmax(0, 1fr) 0; }
   .project .leftnav { overflow: hidden; padding: 0; border: 0; }
 }
+
+/* writing */
+.writing .stage-board{display:grid;grid-template-columns:repeat(6,minmax(180px,1fr));gap:12px;margin-top:12px;overflow-x:auto}
+.stage-col{display:flex;flex-direction:column;gap:8px;min-width:180px}
+.stage-col h3{font-size:12px;text-transform:uppercase;letter-spacing:.04em;margin:0}
+.piece{padding:10px}
+.piece-head{all:unset;cursor:pointer;display:flex;flex-direction:column;gap:2px;width:100%}
+.piece-head:focus-visible{outline:2px solid var(--accent,#2b59c3);outline-offset:2px}
+.piece.open{box-shadow:0 0 0 1px var(--accent,#2b59c3)}
+@media (max-width:1100px){.writing .stage-board{grid-template-columns:repeat(3,minmax(180px,1fr))}}

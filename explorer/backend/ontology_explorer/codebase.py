@@ -185,6 +185,7 @@ HUMAN_FIELDS = ("responsibility", "description", "expected")
 def _upsert(conn, actor, pid, type_key, key, value, title, attrs, reason, counts) -> dict:
     """Create or refresh an observed object. Fields a person may have written (responsibility, description,
     expected) are only filled when empty, so a sync never overwrites someone's wording."""
+    attrs = {k: v for k, v in attrs.items() if v not in ("", None, [], {})}  # stored objects never keep empty values
     cur = _observed(conn, pid, type_key, key, value)
     if not cur:
         o = core.create_object(conn, actor, pid, type_key, title, attrs, status="open", design_state="observed", reason=reason)

@@ -107,7 +107,7 @@ def test_repository_sync_is_observed_idempotent_and_follows_changes(client, repo
     s = svc["SampleStore"]
     client.patch(f"/api/objects/{s['id']}", json={"expected_version": s["lock_version"], "attributes": {"responsibility": "Owns all note storage."}})
     again = client.post(f"/api/projects/{pid}/codebase/sync", json={"path": str(repo)}).json()
-    assert again["components"]["created"] == 0 and again["tests"] == {"created": 0, "updated": 0, "unchanged": 2, "retired": 0}
+    assert again["components"] == {"created": 0, "updated": 0, "unchanged": 3, "retired": 0} and again["tests"] == {"created": 0, "updated": 0, "unchanged": 2, "retired": 0}
     assert again["schema"]["snapshot"] == "unchanged" and again["docs"]["imported"] == 0
     assert client.get(f"/api/objects/{s['id']}").json()["attributes"]["responsibility"] == "Owns all note storage."
     # the code changes: a test goes, a doc goes, a doc changes
@@ -164,3 +164,54 @@ def test_mcp_proposals_are_drafts_and_read_only_by_default(client, repo):
         assert lk["confidence"] == "inferred"
     o = [x for x in client.get(f"/api/projects/{pid}/graph").json()["objects"] if x["stable_id"] == r["proposed"]][0]
     assert o["status"] == "proposed" and o["updated_by"] == "claude-agent"
+
+
+def _cortex_db(path):
+    """A database with CORTEX's schema (replayed from the real migrations' shape) and three test pieces."""
+    import sqlite3
+    c = sqlite3.connect(path)
+    c.executescript("""
+    CREATE TABLE records (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 0, due_date REAL, fields TEXT NOT NULL DEFAULT '{}',
+      pinned INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+    CREATE TABLE links (id TEXT PRIMARY KEY, from_id TEXT NOT NULL, to_id TEXT NOT NULL, relation TEXT NOT NULL, created_at REAL NOT NULL);
+    CREATE TABLE publications (record_id TEXT PRIMARY KEY, approved_revision TEXT, approved_at REAL, revision_number INTEGER NOT NULL DEFAULT 0,
+      published_revision TEXT, published_at REAL, public_url TEXT, first_published_at REAL, pending_key TEXT, pending_sha TEXT,
+      pending_revision INTEGER, pending_since REAL);
+    CREATE TABLE publication_receipts (receipt_id TEXT PRIMARY KEY, record_id TEXT NOT NULL, article_id TEXT NOT NULL, revision INTEGER NOT NULL,
+      payload_sha256 TEXT NOT NULL, status TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', received_at TEXT NOT NULL DEFAULT '',
+      persisted INTEGER NOT NULL DEFAULT 0, via TEXT NOT NULL DEFAULT '', confirmed_at REAL NOT NULL);
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT INTO settings VALUES ('composer.port', '4311');
+    INSERT INTO records VALUES ('m1','manuscript','Draft piece','one two three','Draft',0,NULL,'{}',0,1766000000,1766000100);
+    INSERT INTO records VALUES ('m2','manuscript','Live piece','words here','Published',0,NULL,'{}',0,1766000000,1766000200);
+    INSERT INTO records VALUES ('m3','manuscript','Sent piece','x','Approved',0,NULL,'{}',0,1766000000,1766000300);
+    INSERT INTO records VALUES ('s1','source','A book','','',0,NULL,'{}',0,1766000000,1766000000);
+    INSERT INTO records VALUES ('i1','idea','The seed','','',0,NULL,'{}',0,1766000000,1766000000);
+    INSERT INTO links VALUES ('l1','m1','s1','cites',1766000000);
+    INSERT INTO links VALUES ('l2','m1','i1','derivesFrom',1766000000);
+    INSERT INTO publications(record_id, approved_at, revision_number, published_at, public_url) VALUES ('m2',1766000150,1,1766000160,'https://example.invalid/a');
+    INSERT INTO publication_receipts VALUES ('r1','m2','a1',1,'h','published','https://example.invalid/a','',1,'webhook',1766000170);
+    INSERT INTO publications(record_id, approved_at, revision_number, pending_key) VALUES ('m3',1766000250,1,'k');
+    """)
+    c.commit()
+    c.close()
+
+
+def test_writing_reads_cortex_read_only(client, tmp_path, monkeypatch):
+    db = tmp_path / "cortex.sqlite"
+    _cortex_db(db)
+    before = db.read_bytes()
+    monkeypatch.setenv("CORTEX_DB", str(db))
+    d = client.get("/api/writing").json()
+    assert d["connected"] and d["composer"] == "http://127.0.0.1:4311/composer/"
+    by = {p["id"]: p for p in d["pieces"]}
+    assert by["m1"]["stage"] == "Drafting" and by["m1"]["words"] == 3
+    assert [s["title"] for s in by["m1"]["sources"]] == ["A book"] and [i["title"] for i in by["m1"]["ideas"]] == ["The seed"]
+    assert by["m1"]["composer_url"].endswith("#open=m1")
+    assert by["m2"]["stage"] == "Live" and by["m2"]["public_url"] == "https://example.invalid/a"
+    assert by["m3"]["stage"] == "Awaiting confirmation"
+    assert db.read_bytes() == before, "the CORTEX database is never written"
+    assert client.get("/api/writing", headers={"X-Explorer-Actor": "dps-ops"}).status_code == 403
+    monkeypatch.setenv("CORTEX_DB", str(tmp_path / "missing.sqlite"))
+    assert client.get("/api/writing").json()["connected"] is False
