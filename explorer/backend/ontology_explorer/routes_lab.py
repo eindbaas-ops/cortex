@@ -115,6 +115,26 @@ class RunIn(BaseModel):
     mode: str = "sync"
 
 
+class FolderIn(BaseModel):
+    path: str
+    label: str = ""
+    include: list[str] | None = None
+    sensitivity: str = "internal"
+    trust: str = "approved"
+
+
+class CodebaseIn(BaseModel):
+    path: str
+    docs: bool = True
+
+
+class TestRunIn(BaseModel):
+    output: str
+    commit: str
+    runner: str = "CortexSelfTest"
+    ran_at: str | None = None
+
+
 class SkipIn(BaseModel):
     reason: str
 
@@ -449,6 +469,23 @@ def connectors(pid: str, handle: str = A):
 @router.post("/api/connectors/{cid}/run")
 def connector_run(cid: str, body: RunIn, handle: str = A):
     return run(handle, ingest.run, cid, body.mode)
+
+
+@router.post("/api/projects/{pid}/connectors/folder")
+def connector_folder(pid: str, body: FolderIn, handle: str = A):
+    return run(handle, ingest.create_folder_connector, pid, body.label, body.path, body.include, body.sensitivity, body.trust)
+
+
+@router.post("/api/projects/{pid}/codebase/sync")
+def codebase_sync(pid: str, body: CodebaseIn, handle: str = A):
+    from . import codebase
+    return run(handle, codebase.sync, pid, body.path, body.docs)
+
+
+@router.post("/api/projects/{pid}/test-runs")
+def test_run(pid: str, body: TestRunIn, handle: str = A):
+    from . import codebase
+    return run(handle, codebase.import_test_run, pid, body.model_dump())
 
 
 @router.post("/api/connectors/{cid}/faults")

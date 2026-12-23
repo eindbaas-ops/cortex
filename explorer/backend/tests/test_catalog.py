@@ -17,7 +17,7 @@ def test_seeded_snapshots(client, cmp):
     snap = client.get(f"/api/catalog/snapshots/{ex['snapshots'][0]['id']}").json()
     tables = {t["name"] for sch in snap["content"]["schemas"] for t in sch["tables"]}
     assert {"design_object", "design_link", "baseline", "evidence"} <= tables
-    assert snap["migration_ref"].startswith("alembic:0002")
+    assert snap["migration_ref"].startswith("alembic:0003")
     assert "row_counts" in snap["coverage"]
 
 

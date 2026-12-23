@@ -32,6 +32,12 @@ export function viewsFor(p: Graph["project"], objects: Obj[]): ViewDef[] {
   const has = (t: string) => objects.some((o) => o.type_key === t);
   const keys = ["map"];
   if (p.workspace_slug === "example-delta") keys.push("vocabulary", "sources", "governance", "retrieval", "practice");
+  else {
+    // real projects: Sources is where a repository or folder is connected; search and vocabulary follow once there are sources
+    if (has("source") || has("concept")) keys.push("vocabulary");
+    keys.push("sources");
+    if (has("source")) keys.push("retrieval");
+  }
   if (has("requirement")) keys.push("requirements");
   if (has("db_table")) keys.push("data");
   if (has("requirement")) keys.push("trace");

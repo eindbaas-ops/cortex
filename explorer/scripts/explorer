@@ -11,7 +11,9 @@
 #   scripts/explorer restore f  restore a dump into the Explorer database (stops the API first)
 #   scripts/explorer downgrade r roll the schema back to Alembic revision r (0001_core = before Phase 2)
 #   scripts/explorer reset      stop everything and delete .data (all local Explorer data)
-#   scripts/explorer mcp [id]   read-only MCP server on stdio, acting as a local identity (default svc-support-agent)
+#   scripts/explorer mcp [--write] [id]  MCP server on stdio as a local identity (default svc-support-agent, read-only);
+#                               --write claude-agent adds propose_object / propose_link (drafts the owner accepts)
+#   scripts/explorer grant <workspace> <identity> <viewer|editor>   give an identity (e.g. claude-agent) access
 #   scripts/explorer ingest-demo  post the n8n demo items to the local webhook (API must be running; offline)
 #
 # Everything binds to 127.0.0.1. Data lives in explorer/.data (git-ignored).
@@ -165,9 +167,13 @@ case "$cmd" in
     (cd "$ROOT/backend" && PY -m alembic downgrade "$rev")
     echo "Schema now at $rev. Check out the matching code before starting the API again."
     ;;
+  grant|revoke)
+    pg_start >/dev/null 2>&1 || true; export_env
+    (cd "$ROOT/backend" && PY -m ontology_explorer.admin "$cmd" "$@")
+    ;;
   mcp)
     pg_start >/dev/null 2>&1 || true; export_env
-    cd "$ROOT/backend" && exec "$PYBIN" -m ontology_explorer.lab.mcp "${1:-svc-support-agent}"
+    cd "$ROOT/backend" && exec "$PYBIN" -m ontology_explorer.lab.mcp "${@:-svc-support-agent}"
     ;;
   ingest-demo)
     PORT="${EXPLORER_PORT:-8765}"

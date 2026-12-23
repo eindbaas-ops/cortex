@@ -100,6 +100,12 @@ def normalise(kind: str, r: dict) -> dict:
                 "updated_at": r["last_edited_time"], "audience": r.get("audience"), "locator": f"notion://dps/{r['id']}",
                 "doc_type": "FAQ", "deleted": bool(r.get("archived")),
                 "passages": [{"heading": h, "body": b, "lang": "en"} for h, b in r["blocks"]]}
+    if kind == "folder":
+        # produced by folder_source.scan from files on this machine; content is untrusted text
+        for f in ("external_id", "external_revision", "title"):
+            if not r.get(f):
+                raise ValueError(f"missing {f}")
+        return r
     if kind == "webhook":
         # untrusted input: copy only known fields, as plain strings with length limits
         for f in ("source_system", "external_id", "external_revision", "title", "passages"):
@@ -202,7 +208,20 @@ def run(conn: Connection, actor: dict, connector_id, mode: str = "sync", records
                     "Nothing was fetched. Re-authorise the connector (simulated) or escalate to the vendor."})
         stats["failed"] = 0
         return finish()
-    recs = records if records is not None else _records(c)
+    if records is None and c["kind"] == "folder":
+        from .. import folder_source
+        recs, skipped = folder_source.scan(c["config"] or {})
+        for sk in skipped[:50]:
+            log.append({"level": "info", "code": "skipped", "external_id": sk["file"], "message": f"Skipped {sk['file']}: {sk['reason']}"})
+        present = {r["external_id"] for r in recs}
+        for gone in rows(conn, """select distinct i.external_id from ingest_item i join design_object o on o.id=i.object_id
+                                  where i.connector_id=:c and i.status in ('imported','duplicate','conflict')
+                                  and coalesce(o.attributes->>'lifecycle','') <> 'archived'""", c=c["id"]):
+            if gone["external_id"] not in present:
+                recs.append({"source_system": "folder", "external_id": gone["external_id"], "external_revision": "deleted",
+                             "title": gone["external_id"], "deleted": True})
+    else:
+        recs = records if records is not None else _records(c)
     faults = dict(c["faults"] or {})
     rate_hits = int(faults.get("rate_limit_hits", 0))
     cursor = "" if mode == "replay" else c["cursor"]
@@ -233,7 +252,7 @@ def run(conn: Connection, actor: dict, connector_id, mode: str = "sync", records
             if mode != "preview":
                 _fail(conn, c, item["external_id"], item["external_revision"], "rate_limited", "429 after 3 attempts", rid, r, attempts)
             continue
-        if cursor and str(item.get("updated_at") or "") <= cursor and mode == "sync":
+        if cursor and str(item.get("updated_at") or "") <= cursor and mode == "sync" and c["kind"] != "folder":
             stats["unchanged"] += 1
             continue
         aud = item.get("audience")
@@ -249,7 +268,7 @@ def run(conn: Connection, actor: dict, connector_id, mode: str = "sync", records
         stats[outcome["status"]] = stats.get(outcome["status"], 0) + 1
         log.append({"level": "info", **outcome})
         newest = max(newest, str(item.get("updated_at") or ""))
-    if mode == "sync" and newest != c["cursor"]:
+    if mode == "sync" and newest != c["cursor"] and c["kind"] != "folder":
         execute(conn, "update ingest_connector set cursor=:c where id=:i", c=newest, i=c["id"])
     if mode != "preview":
         core.audit(conn, actor, p["workspace_id"], p["id"], "ingest", "connector", c["id"],
@@ -292,7 +311,7 @@ def _apply(conn, actor, c, p, item, rid, preview=False) -> dict:
         return {**base, "status": "deleted", "message": "Deleted upstream: archived, history kept." if existing else "Deleted upstream; never imported."}
     same = row(conn, f"""select {core.OBJECT_COLS} from design_object o where o.project_id=:p and o.type_key='source'
                          and o.attributes->>'content_sha256'=:h and o.retired_at is null order by o.stable_id limit 1""", p=p["id"], h=h)
-    sens = GROUPS.get(item.get("audience") or "", "internal")
+    sens = item.get("sensitivity") or GROUPS.get(item.get("audience") or "", "internal")
     if existing:
         if existing["attributes"].get("content_sha256") == h:
             if not preview:
@@ -308,7 +327,9 @@ def _apply(conn, actor, c, p, item, rid, preview=False) -> dict:
     # a passage with the same heading and mostly the same words as a passage in an existing source, but different text,
     # is treated as another version of that source. Only sources that existed before this run count, so preview and
     # sync reach the same verdict.
-    conflict_with = None if same else _near_version(conn, p["id"], passages or [], rid)
+    # Version-conflict detection compares passages pairwise; on a real folder that is quadratic, so it only runs on
+    # the fixture connectors. Identical content is still caught by hash.
+    conflict_with = None if same or c["kind"] == "folder" else _near_version(conn, p["id"], passages or [], rid)
     status = "duplicate" if same else ("conflict" if conflict_with else "imported")
     if preview:
         msg = {"duplicate": f"Identical content to {same['stable_id'] if same else ''}: would import and mark as duplicate.",
@@ -316,9 +337,10 @@ def _apply(conn, actor, c, p, item, rid, preview=False) -> dict:
                "imported": "Would import as a new source (lifecycle: reviewed)."}[status]
         return {**base, "status": status, "message": msg}
     attrs = {"source_system": item["source_system"], "origin_system": item.get("origin_system"), "external_id": ext, "external_revision": rev, "doc_type": item.get("doc_type", ""),
-             "language": "en", "audience": [item.get("audience") or "unknown"], "sensitivity": sens,
-             "authority": "duplicate" if same else "unknown", "lifecycle": "draft" if conflict_with else "reviewed",
-             "verification": "unverified", "locator": item.get("locator", ""), "ingestion_run": str(rid), "fixture": True,
+             "language": item.get("language") or "en", "audience": [item.get("audience") or ("owner" if c["kind"] == "folder" else "unknown")],
+             "sensitivity": sens, "authority": "duplicate" if same else "unknown",
+             "lifecycle": "draft" if conflict_with else (item.get("lifecycle") or "reviewed"),
+             "verification": "unverified", "locator": item.get("locator", ""), "ingestion_run": str(rid), "fixture": bool(c["simulated"]),
              "effective_from": (item.get("updated_at") or "")[:10] if re.match(r"\d{4}-\d{2}-\d{2}", str(item.get("updated_at") or "")) else None}
     attrs = {k: v for k, v in attrs.items() if v not in (None, "")}
     o = srcmod.create_source(conn, actor, p["id"], item["title"][:300], attrs, passages or [{"heading": "", "body": "(empty)"}],
@@ -331,7 +353,7 @@ def _apply(conn, actor, c, p, item, rid, preview=False) -> dict:
     _item(conn, c, ext, rev, h, o["id"], status, rid, item)
     msg = {"duplicate": f"Imported {o['stable_id']} and linked it as a duplicate of {same['stable_id'] if same else ''}.",
            "conflict": f"Imported {o['stable_id']} as draft: it conflicts with {conflict_with} and needs review.",
-           "imported": f"Imported {o['stable_id']} (lifecycle reviewed, not approved)."}[status]
+           "imported": f"Imported {o['stable_id']} (lifecycle {attrs['lifecycle']})."}[status]
     return {**base, "status": status, "object": o["stable_id"], "message": msg}
 
 
@@ -369,3 +391,23 @@ def webhook(conn, actor, project_id, payload: dict) -> dict:
     if len(items) > 200:
         raise ApiError(413, "too_many_items", "At most 200 items per call.")
     return run(conn, actor, c["id"], "sync", items)
+
+
+def create_folder_connector(conn, actor, project_id, label: str, path: str, include: list[str] | None = None,
+                            sensitivity: str = "internal", trust: str = "approved") -> dict:
+    """A real connector: reads Markdown and text files from a folder on this machine. Owner only."""
+    from .. import folder_source
+    p = core.load_project(conn, actor, project_id, write=True)
+    if core.role_in(conn, actor, p["workspace_id"]) != "owner":
+        raise ApiError(403, "owner_only", "Only a workspace owner can connect a folder on this machine.")
+    root = folder_source.check_path(path)
+    if sensitivity not in ("public", "internal", "restricted"):
+        raise ApiError(422, "invalid_sensitivity", "sensitivity is public, internal or restricted")
+    cfg = {"path": str(root), "include": include or folder_source.DEFAULT_INCLUDE, "sensitivity": sensitivity,
+           "trust": "approved" if trust == "approved" else "reviewed"}
+    label = (label or root.name)[:120]
+    c = row(conn, """insert into ingest_connector(project_id, kind, label, simulated, config) values (:p,'folder',:l,false,cast(:c as jsonb))
+                     on conflict (project_id, kind, label) do update set config=excluded.config returning *""",
+            p=p["id"], l=label, c=jsonb(cfg))
+    core.audit(conn, actor, p["workspace_id"], p["id"], "create", "connector", c["id"], f"Connected folder {root} as '{label}'")
+    return c

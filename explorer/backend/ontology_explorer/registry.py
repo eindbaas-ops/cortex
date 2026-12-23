@@ -18,6 +18,11 @@ COMMON = {
     "illustrative": {"type": "boolean"},
     "simulated": {"type": "boolean"},
     "tags": STR_LIST,
+    # where an observed object comes from in a real repository: {repository, path, line, commit}
+    "code_ref": {"type": "object", "additionalProperties": {"type": ["string", "integer", "null"]}},
+    # the latest real test run that touched this object: {commit, outcome, ran_at, runner}
+    "last_run": {"type": "object", "additionalProperties": {"type": ["string", "integer", "null"]}},
+    "metrics": {"type": "object", "additionalProperties": {"type": ["integer", "number"]}},
 }
 
 
@@ -121,7 +126,7 @@ OBJECT_TYPES: list[ObjectType] = [
         "top_concept": {"type": "boolean"}, "redirect_to": STR, "merged_from": STR_LIST,
     }), ("facet", "pref_label_en", "pref_label_nl", "alt_en", "alt_nl", "definition", "examples", "exclusions", "scope_note")),
     ObjectType("source", "knowledge", "Source", "SRC", schema({
-        "source_system": {"enum": ["slack", "gong", "drive", "notion", "pdf", "ticketing", "manual", "webhook"]},
+        "source_system": {"enum": ["slack", "gong", "drive", "notion", "pdf", "ticketing", "manual", "webhook", "folder"]},
         "origin_system": STR, "external_id": STR, "external_revision": STR, "doc_type": STR, "owner": STR, "steward": STR,
         "language": {"enum": ["en", "nl", "mixed"]}, "audience": STR_LIST,
         "sensitivity": {"enum": ["public", "internal", "restricted"]},

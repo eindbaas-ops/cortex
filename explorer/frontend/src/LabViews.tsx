@@ -175,11 +175,14 @@ export function VocabularyView() {
 // ---------------------------------------------------------------- sources and ingestion
 
 export function SourcesView() {
+  const P = useProject();
+  const isLab = P.project.workspace_slug === "example-delta";
   const [tab, setTab] = useTab("tab", "sources");
   return (
     <div className="lab-view">
-      <div className="toolbar"><Tabs tabs={[["sources", "Sources"], ["ingestion", "Ingestion"]]} value={tab} onChange={setTab} />
-        <span className="muted small">{tab === "sources" ? "Metadata decides what retrieval may use: lifecycle, authority, effective dates and access." : "Fixture connectors, run locally. Nothing external is contacted."}</span></div>
+      <div className="toolbar"><Tabs tabs={[["sources", "Sources"], ["ingestion", isLab ? "Ingestion" : "Connect and sync"]]} value={tab} onChange={setTab} />
+        <span className="muted small">{tab === "sources" ? "Metadata decides what retrieval may use: lifecycle, authority, effective dates and access."
+          : isLab ? "Fixture connectors, run locally. Nothing external is contacted." : "Reads a repository or folder on this machine. Read-only: nothing there is changed."}</span></div>
       {tab === "sources" ? <SourceList /> : <Ingestion />}
     </div>
   );
@@ -322,14 +325,17 @@ function Ingestion() {
     catch (e: any) { toast(e.message, "error"); }
   };
   const faults = async (c: any, f: any, cred?: string) => { try { await api.post(`/api/connectors/${c.id}/faults`, { faults: f, credential_state: cred ?? c.credential_state }); reload(); } catch (e: any) { toast(e.message, "error"); } };
+  const isLab = P.project.workspace_slug === "example-delta";
   return (
     <div className="pad col gap scroll">
+      {!isLab && P.project.role === "owner" && <ConnectPanel onDone={() => { reload(); P.reload(); }} />}
+      {!isLab && data.connectors.length === 0 && <p className="muted small">Nothing connected yet.</p>}
       {data.connectors.map((c: any) => {
         const r = result[c.id];
         return (
           <section key={c.id} className="card">
-            <div className="row gap wrap"><b>{c.label}</b><span className="pill">{c.kind}</span>{c.simulated && <span className="pill">simulated</span>}
-              <span className={`pill ${c.credential_state === "valid" ? "pill-ok" : "pill-error"}`}>credential {c.credential_state}</span>
+            <div className="row gap wrap"><b>{c.label}</b><span className="pill">{c.kind}</span>{c.simulated ? <span className="pill">simulated</span> : <span className="pill pill-ok">real</span>}
+              {c.kind === "folder" ? <code className="small">{c.config?.path}</code> : <span className={`pill ${c.credential_state === "valid" ? "pill-ok" : "pill-error"}`}>credential {c.credential_state}</span>}
               <span className="muted small">{c.last_run ? `last run ${ago(c.last_run.finished_at || c.last_run.started_at)}` : "never run"}</span></div>
             {c.kind !== "webhook" ? (
               <div className="row gap wrap mt">
@@ -338,8 +344,8 @@ function Ingestion() {
                 <button className="btn btn-sm" onClick={() => run(c, "replay")} title="Process every record again. Idempotent: nothing is imported twice.">Replay</button>
                 {c.failed?.length > 0 && <button className="btn btn-sm" onClick={() => run(c, "retry")}>Retry {c.failed.length} failed</button>}
                 <span className="grow" />
-                <label className="small row gap">Rate-limit responses <input type="number" min={0} max={9} className="w-num" value={c.faults?.rate_limit_hits || 0} onChange={(e) => faults(c, { ...c.faults, rate_limit_hits: Number(e.target.value) })} /></label>
-                <button className="btn btn-sm" onClick={() => faults(c, c.faults, c.credential_state === "valid" ? "revoked" : "valid")}>{c.credential_state === "valid" ? "Revoke credential" : "Re-authorise"}</button>
+                {c.simulated && <><label className="small row gap">Rate-limit responses <input type="number" min={0} max={9} className="w-num" value={c.faults?.rate_limit_hits || 0} onChange={(e) => faults(c, { ...c.faults, rate_limit_hits: Number(e.target.value) })} /></label>
+                <button className="btn btn-sm" onClick={() => faults(c, c.faults, c.credential_state === "valid" ? "revoked" : "valid")}>{c.credential_state === "valid" ? "Revoke credential" : "Re-authorise"}</button></>}
               </div>
             ) : <p className="muted small">POST items to <code>/api/projects/{P.project.id}/ingest/webhook</code> from the local n8n demo workflow (examples/n8n). Same validation and idempotency as the connectors.</p>}
             {c.failed?.length > 0 && (
@@ -357,6 +363,60 @@ function Ingestion() {
         );
       })}
     </div>
+  );
+}
+
+function ConnectPanel({ onDone }: { onDone: () => void }) {
+  const P = useProject();
+  const { toast } = useApp();
+  const [repo, setRepo] = useState("");
+  const [folder, setFolder] = useState({ path: "", label: "", approved: true });
+  const [run, setRun] = useState({ commit: "", output: "" });
+  const [busy, setBusy] = useState("");
+  const [report, setReport] = useState<any>(null);
+  const go = async (what: string, fn: () => Promise<any>) => {
+    setBusy(what);
+    try { const r = await fn(); setReport({ what, r }); onDone(); } catch (e: any) { toast(e.message, "error"); } finally { setBusy(""); }
+  };
+  const n = (c: any) => c ? Object.entries(c).filter(([, v]) => v).map(([k, v]) => `${v} ${k}`).join(", ") || "no change" : "";
+  return (
+    <section className="card col gap">
+      <h3>Read a repository</h3>
+      <p className="small muted">Components, tests, the database schema its migrations create, and its Markdown docs. Objects made this way are marked <i>observed</i> and point at the file and commit. Run it again after you commit: unchanged code changes nothing.</p>
+      <div className="row gap wrap"><input className="grow" placeholder="Full path, e.g. ~/Developer/Cortex" value={repo} onChange={(e) => setRepo(e.target.value)} aria-label="Repository path" />
+        <button className="btn btn-primary" disabled={!repo.trim() || !!busy} onClick={() => go("repo", () => api.post(`/api/projects/${P.project.id}/codebase/sync`, { path: repo }))}>{busy === "repo" ? "Reading…" : "Read repository"}</button></div>
+      <h3>Connect a folder</h3>
+      <p className="small muted">Markdown and text files become sources you can search. A changed file becomes a new revision; a deleted file is archived.</p>
+      <div className="row gap wrap"><input className="grow" placeholder="Full path of a folder" value={folder.path} onChange={(e) => setFolder({ ...folder, path: e.target.value })} aria-label="Folder path" />
+        <input placeholder="Name (optional)" value={folder.label} onChange={(e) => setFolder({ ...folder, label: e.target.value })} aria-label="Connector name" />
+        <label className="small row gap" title="Approved sources can answer questions straight away. Otherwise each needs approving first."><input type="checkbox" checked={folder.approved} onChange={(e) => setFolder({ ...folder, approved: e.target.checked })} /> treat as approved</label>
+        <button className="btn" disabled={!folder.path.trim() || !!busy} onClick={() => go("folder", async () => {
+          const c = await api.post<any>(`/api/projects/${P.project.id}/connectors/folder`, { path: folder.path, label: folder.label, trust: folder.approved ? "approved" : "reviewed" });
+          return api.post(`/api/connectors/${c.id}/run`, { mode: "sync" });
+        })}>{busy === "folder" ? "Importing…" : "Connect and import"}</button></div>
+      <h3>Record a test run</h3>
+      <p className="small muted">Paste the full output of <code>swift run CortexSelfTest</code> and the commit it ran at. Each <code>✓</code> or <code>✗</code> line updates the matching test.</p>
+      <div className="row gap wrap"><input placeholder="Commit (git rev-parse HEAD)" value={run.commit} onChange={(e) => setRun({ ...run, commit: e.target.value })} aria-label="Commit" className="w-label" /></div>
+      <textarea rows={4} placeholder="✓ quick capture parses kind, tags, priority and due date …" value={run.output} onChange={(e) => setRun({ ...run, output: e.target.value })} aria-label="Test output" />
+      <div><button className="btn" disabled={!run.output.trim() || !run.commit.trim() || !!busy} onClick={() => go("run", () => api.post(`/api/projects/${P.project.id}/test-runs`, run))}>Record run</button></div>
+      {report && (
+        <div className="run-log small">
+          {report.what === "repo" && <>
+            <div><b>{report.r.path}</b> at <code>{String(report.r.commit).slice(0, 7)}</code>{report.r.branch && report.r.branch !== "HEAD" ? ` on ${report.r.branch}` : ""}{report.r.uncommitted_files ? <span className="pill pill-warn">{report.r.uncommitted_files} uncommitted files: read as they are on disk</span> : null}</div>
+            <div>Components: {n(report.r.components)} · Tests: {n(report.r.tests)}</div>
+            {report.r.schema?.tables != null && <div>Schema: {report.r.schema.tables} tables, {report.r.schema.columns} columns ({report.r.schema.snapshot} snapshot) · {n(report.r.schema.objects)}</div>}
+            {(report.r.schema?.notes || []).map((x: string, i: number) => <div key={i} className="muted">{x}</div>)}
+            {report.r.docs && <div>Docs: {n({ imported: report.r.docs.imported, revised: report.r.docs.revised, unchanged: report.r.docs.unchanged, archived: report.r.docs.deleted })}</div>}
+          </>}
+          {report.what === "folder" && <div>{n(report.r.stats)}</div>}
+          {report.what === "run" && <>
+            <div>{report.r.runner} at <code>{report.r.commit.slice(0, 7)}</code>: {report.r.updated.filter((u: any) => u.outcome === "passed").length} passed, {report.r.updated.filter((u: any) => u.outcome === "failed").length} failed{report.r.summary?.checks_passed != null ? ` (${report.r.summary.checks_passed} checks passed, ${report.r.summary.checks_failed} failed)` : ""}</div>
+            {report.r.unknown.length > 0 && <div className="muted">Not known as tests here (read the repository again?): {report.r.unknown.join("; ")}</div>}
+            {report.r.not_in_run.length > 0 && <div className="muted">Not in this run: {report.r.not_in_run.length} test(s)</div>}
+          </>}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -473,10 +533,14 @@ function Rules() {
 // ---------------------------------------------------------------- retrieval and evaluation
 
 export function RetrievalView() {
+  const P = useProject();
+  const isLab = P.project.workspace_slug === "example-delta";
   const [tab, setTab] = useTab("tab", "ask");
+  const tabs: [string, string][] = [["ask", "Ask"], ["compare", "Compare runs"], ["answers", "Saved answers"]];
+  if (isLab) tabs.push(["eval", "Evaluation"]);
   return (
     <div className="lab-view">
-      <div className="toolbar"><Tabs tabs={[["ask", "Ask"], ["compare", "Compare runs"], ["answers", "Saved answers"], ["eval", "Evaluation"]]} value={tab} onChange={setTab} />
+      <div className="toolbar"><Tabs tabs={tabs} value={tab} onChange={setTab} />
         <span className="muted small">Deterministic, offline retrieval: the same question and the same records give the same answer.</span></div>
       <div className="scroll">{tab === "ask" && <Ask />}{tab === "compare" && <CompareRuns />}{tab === "answers" && <Answers />}{tab === "eval" && <Evaluation />}</div>
     </div>
@@ -550,7 +614,7 @@ function Ask() {
     <div className="pad col gap">
       <div className="ask-form">
         <input className="grow" placeholder="Ask a question, e.g. spoedreparatie, or: Can I approve €3,200 for an emergency repair?" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} aria-label="Question" />
-        {isOwner && <label className="small">as <Personas value={who} onChange={setWho} /></label>}
+        {isOwner && P.project.workspace_slug === "example-delta" && <label className="small">as <Personas value={who} onChange={setWho} /></label>}
         <label className="small">in force on <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} /></label>
         <input className="w-label" placeholder="Run label (optional)" value={label} onChange={(e) => setLabel(e.target.value)} />
         {isOwner && <label className="small row gap" title="Show what was hidden from this identity. Owners only."><input type="checkbox" checked={diag} onChange={(e) => setDiag(e.target.checked)} /> diagnostics</label>}

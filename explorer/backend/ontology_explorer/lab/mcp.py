@@ -1,10 +1,15 @@
-"""Optional, read-only MCP interface (stdio, JSON-RPC 2.0).
+"""MCP interface (stdio, JSON-RPC 2.0) for agents such as Claude.
 
-Run:  scripts/explorer mcp [identity]     (default identity: svc-support-agent)
+Run:  scripts/explorer mcp [identity]            read-only (default identity: svc-support-agent)
+      scripts/explorer mcp --write claude-agent  also offers the two propose tools
 
-Tools: search, get_record, follow_relations, list_models, get_model. Every call runs with the configured identity's
-permissions through the same functions the HTTP API uses, so the agent can never see more than that identity.
-Nothing writes. The core lab runs without this process.
+Read tools: list_projects, find, get_record, follow_relations, search, trace, list_models, get_model.
+Propose tools (only with --write): propose_object, propose_link. A proposal is a draft: objects arrive with status
+'proposed', links with confidence 'inferred', both attributed to the agent identity. Nothing an agent proposes is
+approved, and only a person can accept (edit the status or confirm the link) or reject (retire) it.
+
+Every call runs with the identity's permissions through the same functions the HTTP API uses, so an agent never
+sees more than that identity. The app runs without this process.
 """
 from __future__ import annotations
 
@@ -19,7 +24,16 @@ from ..core import ApiError
 from ..db import jsonb, row, rows, tx
 
 PROTOCOL = "2024-11-05"
+P = {"type": "string", "description": "Project key, e.g. COMPOSER"}
 TOOLS = [
+    {"name": "list_projects", "description": "Projects this identity can read, with their purpose and object counts.",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "find", "description": "Find design objects by text or stable ID (requirements, services, tests, tables, sources…).",
+     "inputSchema": {"type": "object", "properties": {"project": P, "text": {"type": "string"},
+                                                      "type": {"type": "string", "description": "Optional type, e.g. requirement, service, test, db_table, source"}},
+                     "required": ["project"]}},
+    {"name": "trace", "description": "End-to-end trace of a requirement: sources, data, tests and their real results, implementing components, approved specs.",
+     "inputSchema": {"type": "object", "properties": {"project": P, "id": {"type": "string"}}, "required": ["project", "id"]}},
     {"name": "search", "description": "Search approved sources the identity may read. Returns passages with citations.",
      "inputSchema": {"type": "object", "properties": {"project": {"type": "string"}, "query": {"type": "string"},
                                                       "as_of": {"type": "string"}}, "required": ["project", "query"]}},
@@ -36,6 +50,22 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"project": {"type": "string"}, "id": {"type": "string"},
                                                       "revision": {"type": "integer"}}, "required": ["project", "id"]}},
 ]
+PROPOSABLE = ("requirement", "criterion", "story", "feature", "decision", "question", "concept", "claim")
+WRITE_TOOLS = [
+    {"name": "propose_object", "description": "Propose a new design object as a draft for the owner to accept or reject. "
+     f"Types: {', '.join(PROPOSABLE)}. Give the evidence: stable IDs of sources or objects it is based on.",
+     "inputSchema": {"type": "object", "properties": {
+         "project": P, "type": {"type": "string", "enum": list(PROPOSABLE)}, "title": {"type": "string"},
+         "attributes": {"type": "object", "description": "Type-specific fields, e.g. requirement: statement, kind, priority; criterion: given, when, then"},
+         "rationale": {"type": "string", "description": "Why, in one or two sentences"},
+         "based_on": {"type": "array", "items": {"type": "string"}, "description": "Stable IDs this rests on (sources are linked as 'cites' or 'derives from')"}},
+         "required": ["project", "type", "title", "rationale"]}},
+    {"name": "propose_link", "description": "Propose a relation between two existing objects, e.g. SVC-003 implements REQ-001, "
+     "TEST-012 verifies AC-002. It arrives as 'inferred' until the owner confirms it.",
+     "inputSchema": {"type": "object", "properties": {"project": P, "source": {"type": "string"}, "type": {"type": "string"},
+                                                      "target": {"type": "string"}, "rationale": {"type": "string"}},
+                     "required": ["project", "source", "type", "target", "rationale"]}},
+]
 
 
 def _project(conn, who, key):
@@ -46,8 +76,45 @@ def _project(conn, who, key):
     return core.load_project(conn, who, p["id"])
 
 
-def call_tool(conn: Connection, who: dict, name: str, args: dict) -> dict:
+def _obj(conn, who, p, sid):
+    o = core.find_by_stable_id(conn, who, p["id"], str(sid or "").strip().upper())
+    if not o:
+        raise ApiError(404, "not_found", f"No record {sid} in {p['key']}, or not permitted.")
+    return o
+
+
+def call_tool(conn: Connection, who: dict, name: str, args: dict, write: bool = False) -> dict:
     from . import retrieval, sources as srcmod
+    if name == "list_projects":
+        out = []
+        for w in core.list_workspaces(conn, who):
+            for pr in rows(conn, """select p.id, p.key, p.name, p.purpose, (select count(*) from design_object o where o.project_id=p.id
+                                    and o.retired_at is null) as objects from project p where p.workspace_id=:w order by p.key""", w=w["id"]):
+                out.append({"project": pr["key"], "name": pr["name"], "workspace": w["name"], "purpose": pr["purpose"],
+                            "objects": pr["objects"], "example": bool(w.get("is_example"))})
+        return {"projects": out}
+    if name == "find":
+        p = _project(conn, who, args.get("project"))
+        text = str(args.get("text") or "").strip()
+        t = args.get("type")
+        if text:
+            hits = core.search(conn, who, text, p["id"], 60)
+        else:
+            hits = rows(conn, f"""select o.stable_id, o.title, o.type_key from design_object o where o.project_id=:p
+                                  and o.retired_at is null and {core.visible_sql('o')} order by o.type_key, o.stable_id limit 300""",
+                        p=p["id"], u=who["id"])
+        if t:
+            hits = [h for h in hits if h["type_key"] == t]
+        return {"results": [{"id": h["stable_id"], "type": h["type_key"], "title": h["title"]} for h in hits]}
+    if name == "trace":
+        from .. import library
+        p = _project(conn, who, args.get("project"))
+        o = _obj(conn, who, p, args.get("id"))
+        return library.trace_chain(conn, who, p["id"], o["stable_id"])
+    if name in ("propose_object", "propose_link"):
+        if not write:
+            raise ApiError(403, "read_only", "This MCP server is read-only. Start it with --write to allow proposals.")
+        return _propose(conn, who, name, args)
     if name == "search":
         p = _project(conn, who, args.get("project"))
         r = retrieval.retrieve(conn, who, p["id"], str(args.get("query", ""))[:1000], None, args.get("as_of"))
@@ -100,29 +167,67 @@ def call_tool(conn: Connection, who: dict, name: str, args: dict) -> dict:
     raise ApiError(404, "unknown_tool", f"Unknown tool {name}.")
 
 
-def handle(conn_factory, who_handle: str, msg: dict) -> dict | None:
+def _propose(conn, who, name, args) -> dict:
+    p = _project(conn, who, args.get("project"))
+    rationale = str(args.get("rationale") or "").strip()
+    if len(rationale) < 10:
+        raise ApiError(422, "rationale_required", "Say why, in a sentence.")
+    if name == "propose_object":
+        t = args.get("type")
+        if t not in PROPOSABLE:
+            raise ApiError(422, "type_not_proposable", f"Agents may propose: {', '.join(PROPOSABLE)}.")
+        attrs = dict(args.get("attributes") or {})
+        attrs["reason"] = f"Proposed by {who['handle']}: {rationale}"[:4000]
+        o = core.create_object(conn, who, p["id"], t, str(args.get("title") or "")[:300], attrs, status="proposed",
+                               reason=f"Proposed by {who['handle']} (agent); not accepted")
+        linked = []
+        for sid in (args.get("based_on") or [])[:20]:
+            b = _obj(conn, who, p, sid)
+            lt = "cites" if b["type_key"] == "source" else "derives_from"
+            try:
+                core.create_link(conn, who, lt, o["id"], b["id"], "inferred", rationale[:2000], reason="Agent proposal")
+                linked.append(b["stable_id"])
+            except ApiError as e:
+                linked.append(f"{b['stable_id']} (not linked: {e.message})")
+        return {"proposed": o["stable_id"], "status": "proposed", "based_on": linked,
+                "note": "Draft only. The owner accepts it by changing its status, or rejects it by retiring it."}
+    s, d = _obj(conn, who, p, args.get("source")), _obj(conn, who, p, args.get("target"))
+    l = core.create_link(conn, who, str(args.get("type") or ""), s["id"], d["id"], "inferred", rationale[:2000],
+                         reason=f"Proposed by {who['handle']} (agent)")
+    return {"proposed_link": f"{s['stable_id']} {args.get('type')} {d['stable_id']}", "link_id": str(l["id"]),
+            "confidence": "inferred", "note": "Draft only. The owner confirms or rejects it in Review."}
+
+
+def handle(conn_factory, who_handle: str, msg: dict, write: bool = False) -> dict | None:
     mid = msg.get("id")
     method = msg.get("method")
     if method == "initialize":
         return {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
-                "serverInfo": {"name": "ontology-explorer (read-only)", "version": "0.2"}}}
+                "serverInfo": {"name": "ontology-explorer" + ("" if write else " (read-only)"), "version": "0.3"}}}
     if method in ("notifications/initialized", "initialized"):
         return None
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}}
+        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS + (WRITE_TOOLS if write else [])}}
     if method == "tools/call":
         params = msg.get("params") or {}
         with conn_factory() as conn:
             who = core.get_actor(conn, who_handle)
             try:
-                out = call_tool(conn, who, params.get("name"), params.get("arguments") or {})
+                out = call_tool(conn, who, params.get("name"), params.get("arguments") or {}, write)
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(out, default=str)}]}}
             except ApiError as e:
                 return {"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": f"{e.code}: {e.message}"}]}}
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 
-def serve(identity: str) -> None:
+def ensure_agent(conn, handle: str) -> None:
+    """The agent identity Claude uses: a service account, visibly not a person. Membership is granted separately."""
+    from ..db import execute
+    execute(conn, """insert into app_user(handle, display_name, kind, simulated, role_label) values (:h, :n, 'service', false, :l)
+                     on conflict (handle) do nothing""", h=handle, n=f"{handle} (agent via MCP)", l="AI agent: proposes, never approves")
+
+
+def serve(identity: str, write: bool = False) -> None:
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -132,7 +237,7 @@ def serve(identity: str) -> None:
         except json.JSONDecodeError:
             print(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}), flush=True)
             continue
-        out = handle(tx, identity, msg)
+        out = handle(tx, identity, msg, write)
         if out is not None:
             print(json.dumps(out, default=str), flush=True)
 
@@ -191,4 +296,11 @@ def latest_parity(conn, project_id):
 
 
 if __name__ == "__main__":
-    serve(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("EXPLORER_MCP_IDENTITY", "svc-support-agent"))
+    argv = sys.argv[1:]
+    write = "--write" in argv
+    argv = [a for a in argv if a != "--write"]
+    ident = argv[0] if argv else os.environ.get("EXPLORER_MCP_IDENTITY", "svc-support-agent")
+    if write or ident == "claude-agent":
+        with tx() as c:
+            ensure_agent(c, ident)
+    serve(ident, write)

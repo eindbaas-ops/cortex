@@ -37,7 +37,7 @@ def test_downgrade_and_upgrade_on_a_disposable_database():
             assert c.execute("select to_regclass('design_object') is not null").fetchone()[0], "0001 tables survive"
         alembic("upgrade", "head")
         with psycopg.connect(f"postgresql://explorer_admin@127.0.0.1:{port}/{name}") as c:
-            assert c.execute("select version_num from alembic_version").fetchone()[0] == "0002_context_lab"
+            assert c.execute("select version_num from alembic_version").fetchone()[0] == "0003_real_sources"
     finally:
         with psycopg.connect(f"postgresql://explorer_admin@127.0.0.1:{port}/postgres", autocommit=True) as c:
             c.execute(f"drop database if exists {name} with (force)")
