@@ -41,7 +41,9 @@ CODE_EXT = (".swift", ".js", ".ts", ".tsx", ".py", ".html", ".css")
 
 def _git(root: Path, *args: str) -> str:
     try:
-        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=15)
+        # --no-optional-locks: `git status` must not refresh the repository's index; reading leaves it untouched
+        r = subprocess.run(["git", "--no-optional-locks", "-C", str(root), *args], capture_output=True, text=True, timeout=15,
+                           env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
         return r.stdout.strip() if r.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         return ""
