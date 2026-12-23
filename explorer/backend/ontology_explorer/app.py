@@ -179,8 +179,9 @@ def session(handle: str = Depends(with_actor)):
             users = [u for u in users if u["handle"] == settings.owner or u["simulated"]]
         me = row(conn, "select simulated from app_user where handle=:h", h=handle)
     from . import llm
+    from .writing import enabled as writing_enabled
     return {"actor": actor, "users": users, "product_name": settings.product_name, "owner": settings.owner or None,
-            "practising": bool(me and me["simulated"]), "llm": llm.status(),
+            "practising": bool(me and me["simulated"]), "llm": llm.status(), "writing": writing_enabled(),
             "integrations": settings.integrations(), "bind": "127.0.0.1"}
 
 

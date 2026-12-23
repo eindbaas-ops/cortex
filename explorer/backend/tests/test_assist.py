@@ -103,4 +103,4 @@ def test_owner_mode_acts_as_the_owner_and_allows_only_practice_personas(client, 
     s = client.get("/api/session", headers={"X-Explorer-Actor": "claude-agent"}).json()
     assert s["actor"]["handle"] == "ramon" and s["practising"] is False and s["owner"] == "ramon"
     assert {u["handle"] for u in s["users"]} - {"ramon"} == {u["handle"] for u in s["users"] if u["simulated"]}
-    assert {i["key"] for i in s["integrations"]} >= {"claude", "cortex", "desk"}
+    assert {i["key"] for i in s["integrations"]} >= {"claude", "cortex", "writing"}

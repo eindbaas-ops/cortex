@@ -27,6 +27,11 @@ IDEA_KINDS = {"idea", "note", "question", "researchHypothesis", "convergencePoin
 STAGES = ["Idea", "Drafting", "In review", "Approved", "Awaiting confirmation", "Live", "Revised"]
 
 
+def enabled() -> bool:
+    """Off unless asked for: the owner keeps their writing out of the Explorer (EXPLORER_WRITING=on shows it)."""
+    return os.environ.get("EXPLORER_WRITING", "off").lower() in ("1", "on", "true")
+
+
 def db_path() -> Path | None:
     p = os.environ.get("CORTEX_DB") or str(Path.home() / "Library" / "Application Support" / "Cortex" / "cortex.sqlite")
     p = Path(p).expanduser()

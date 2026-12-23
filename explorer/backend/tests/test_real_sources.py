@@ -203,6 +203,8 @@ def test_writing_reads_cortex_read_only(client, tmp_path, monkeypatch):
     _cortex_db(db)
     before = db.read_bytes()
     monkeypatch.setenv("CORTEX_DB", str(db))
+    assert client.get("/api/writing").json()["enabled"] is False, "writing stays out unless switched on"
+    monkeypatch.setenv("EXPLORER_WRITING", "on")
     d = client.get("/api/writing").json()
     assert d["connected"] and d["composer"] == "http://127.0.0.1:4311/composer/"
     by = {p["id"]: p for p in d["pieces"]}

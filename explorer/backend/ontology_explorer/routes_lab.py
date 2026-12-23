@@ -497,6 +497,27 @@ class DraftIn(BaseModel):
     focus: str = ""
 
 
+class LogicIn(BaseModel):
+    premises: list[str] = []
+    conclusion: str = ""
+    formulas: list[str] = []
+
+
+@router.post("/api/logic/check")
+def logic_check(body: LogicIn):
+    """Pure computation: validity of an argument, or consistency of a set of formulas. Stores nothing."""
+    from . import logic
+    if body.formulas:
+        return logic.check_consistency(body.formulas)
+    return logic.check_argument(body.premises, body.conclusion)
+
+
+@router.post("/api/objects/{oid}/recheck")
+def logic_recheck(oid: str, handle: str = A):
+    from . import arguments
+    return run(handle, arguments.recheck, oid)
+
+
 @router.get("/api/assist/status")
 def assist_status():
     from . import llm
@@ -529,6 +550,8 @@ def writing_pieces(handle: str = A):
                       u=actor["id"])
         if not owns:
             raise ApiError(403, "owner_only", "Writing shows the owner's own CORTEX pieces.")
+        if not writing.enabled():
+            return {"connected": False, "enabled": False, "pieces": [], "note": "Writing is switched off. Your writing stays in CORTEX."}
         return writing.pieces(conn, actor)
     return run(handle, f)
 

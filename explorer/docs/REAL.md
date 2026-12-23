@@ -68,6 +68,18 @@ The **Writing** item in the top bar shows each piece in CORTEX by stage: Draftin
 - Only an owner of a real workspace sees this view.
 - Pieces that were submitted straight to the desk, rather than through CORTEX, appear on the desk only.
 
+## Formal logic for ideas
+
+Propositions (plain words plus a formula) and arguments live in any project; the argument carries the verdict of a
+real solver (Z3): **follows**, **does not follow** with a countermodel, **premises contradict each other**, or
+**undecided**. Select an argument and press **Check again** after editing a formula. Notation: `forall x. P(x) -> Q(x)`,
+`exists y. Owns(ann, y)`, `~`, `&`, `|`, `->`, `<->`, `a = b`; predicates capitalised, individuals lower-case.
+
+## Your writing
+
+Kept out by default: the Writing view and the Home strip are hidden, and nothing from CORTEX manuscripts is ever
+copied into the Explorer. `EXPLORER_WRITING=on` shows the read-only stage board again.
+
 ## Claude through MCP
 
 ```
@@ -78,7 +90,8 @@ scripts/explorer mcp --write claude-agent      # stdio server for Claude Code or
 | Mode | Tools |
 |---|---|
 | Read | `list_projects`, `find`, `trace`, `search`, `get_record`, `follow_relations`, `list_models`, `get_model` |
-| `--write` adds | `propose_object` (requirements, criteria, stories, decisions, questions, concepts, claims) and `propose_link` |
+| Logic (no data written) | `check_argument`, `check_consistency`, `review_queue` |
+| `--write` adds | `create_project`, `propose_object` (requirements, criteria, stories, decisions, questions, concepts, claims, propositions), `propose_link`, `record_argument` |
 
 - Every proposal arrives as *proposed*, by "Claude (agent)". You accept or reject it in the Explorer.
 - The agent can never approve anything.

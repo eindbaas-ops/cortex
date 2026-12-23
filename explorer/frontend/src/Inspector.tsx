@@ -32,6 +32,37 @@ function useDetail(id: string, version: number) {
   return { d, err, reload: () => setTick((t) => t + 1), setD };
 }
 
+const VERDICT: Record<string, [string, string]> = {
+  valid: ["follows", "pill-ok"], invalid: ["does not follow", "pill-warn"], premises_inconsistent: ["premises contradict each other", "pill-warn"],
+  undecided: ["undecided", ""], unchecked: ["not checked", ""],
+};
+
+function ArgumentCheck({ d, onDone }: { d: any; onDone: () => void }) {
+  const { toast } = useApp();
+  const [busy, setBusy] = useState(false);
+  const a = d.attributes;
+  const [label, cls] = VERDICT[a.verdict] || [a.verdict, ""];
+  const cm = a.countermodel || {};
+  return (
+    <div className="card pad col gap small argument-check">
+      <div className="row gap"><b>Logic</b><span className={`pill ${cls}`}>{label}</span><span className="muted">{a.checker} · {ago(a.checked_at)}</span>
+        <button className="btn btn-sm" disabled={busy} onClick={async () => {
+          setBusy(true);
+          try { const r = await api.post<any>(`/api/objects/${d.id}/recheck`); toast(`Checked again: ${(VERDICT[r.check.verdict] || [r.check.verdict])[0]}`); onDone(); }
+          catch (e: any) { toast(e.message, "error"); }
+          setBusy(false);
+        }}>Check again</button></div>
+      {(a.premises || []).map((f: string, i: number) => <div key={i}><span className="muted">{i + 1}.</span> <code>{f}</code></div>)}
+      {a.conclusion && <div><span className="muted">∴</span> <code>{a.conclusion}</code></div>}
+      <div>{a.explanation}</div>
+      {cm.facts?.length > 0 && <div><b>Countermodel</b> {cm.things?.length ? `things ${cm.things.join(", ")}; ` : ""}
+        {Object.entries(cm.individuals || {}).map(([k, v]) => `${k} = ${v}`).join(", ")}
+        <ul>{cm.facts.map((f: string, i: number) => <li key={i}><code>{f}</code></li>)}</ul></div>}
+      {a.symbols && <div className="muted pre-wrap">{a.symbols}</div>}
+    </div>
+  );
+}
+
 function DraftWithClaude({ d }: { d: any }) {
   const P = useProject();
   const { toast, session } = useApp();
@@ -148,6 +179,7 @@ function ObjectInspector({ id }: { id: string }) {
           <label>Owner <input className="w-sm" value={draft.owner_label ?? d.owner_label} placeholder="who" onChange={(e) => setDraft({ ...draft, owner_label: e.target.value })} /></label>
           <span className="muted">edited {ago(d.updated_at)}{d.updated_by ? ` by ${d.updated_by}` : ""}</span>
         </div>
+        {d.type_key === "argument" && <ArgumentCheck d={d} onDone={() => { reload(); P.reload(); }} />}
         {d.type_key === "service" && d.design_state === "observed" && d.attributes.code_ref?.root && P.project.role === "owner" && <DraftWithClaude d={d} />}
         {(d.type_key === "db_column" || d.type_key === "db_table") && d.attributes.logical_id && (
           <div className="row gap small"><code className="muted">{d.attributes.logical_id}</code>

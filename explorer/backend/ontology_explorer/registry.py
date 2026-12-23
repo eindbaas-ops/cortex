@@ -142,6 +142,16 @@ OBJECT_TYPES: list[ObjectType] = [
         "passage_ordinal": {"type": "integer"}, "source_revision": {"type": "integer"},
         "verification": {"enum": ["unverified", "verified", "disputed"]}, "applies_to": STR,
     }), ("claim_key", "value", "unit", "kind", "verification", "applies_to")),
+    # formal logic for ideas: statements in a checkable notation, and arguments the solver has checked
+    ObjectType("proposition", "knowledge", "Proposition", "PROP", schema({
+        "natural": STR, "formal": STR, "symbols": STR,
+        "role": {"enum": ["premise", "conclusion", "definition", "assumption", "consequence", "counterexample"]},
+    }), ("natural", "formal", "symbols", "role")),
+    ObjectType("argument", "knowledge", "Argument", "ARG", schema({
+        "natural": STR, "premises": STR_LIST, "conclusion": STR, "symbols": STR,
+        "verdict": {"enum": ["valid", "invalid", "undecided", "premises_inconsistent", "unchecked"]},
+        "explanation": STR, "countermodel": {"type": "object"}, "checked_at": STR, "checker": STR,
+    }), ("natural", "premises", "conclusion", "symbols", "verdict", "explanation")),
     ObjectType("artefact", "knowledge", "Artefact", "ART", schema({
         "template": {"enum": ["discovery", "nav_tree", "policy", "procedure", "decision_record", "faq", "incident_lesson",
                               "style_guide", "announcement", "data_dictionary", "metadata_template", "access_matrix",
@@ -240,6 +250,17 @@ LINK_TYPES: list[LinkType] = [
              ("work_order", "policy", "approval"), ("evidence_req",)),
     LinkType("governs", "governs", "is governed by", "A policy that applies to a process, approval or work order.",
              ("policy",), ("process", "approval", "work_order")),
+    # formal logic
+    LinkType("premise_of", "is a premise of", "has premise", "A proposition the argument starts from.",
+             ("proposition",), ("argument",)),
+    LinkType("concludes", "concludes", "is concluded by", "What the argument claims follows.",
+             ("argument",), ("proposition",), max_out=1),
+    LinkType("formalizes", "formalizes", "is formalized by", "The idea, concept, claim or question this logic states precisely.",
+             ("proposition", "argument"), ("concept", "claim", "question", "decision", "requirement", "proposition")),
+    LinkType("refutes", "refutes", "is refuted by", "A counterexample or proposition that shows the target fails.",
+             ("proposition", "argument"), ("proposition", "argument", "claim")),
+    LinkType("entails", "entails", "follows from", "Checked: the target follows from this proposition (with the argument's other premises).",
+             ("proposition",), ("proposition",)),
     # model library
     LinkType("model_depends_on", "depends on model", "is a dependency of model", "One model builds on another.",
              ("library_model",), ("library_model",), acyclic=True),

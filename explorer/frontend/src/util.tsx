@@ -50,7 +50,7 @@ export function useRoute(): Route {
 export type SessionUser = { handle: string; display_name: string; kind?: string; simulated?: boolean; role_label?: string };
 export type Session = { actor: { handle: string; display_name: string }; users: SessionUser[];
   product_name: string; integrations: { key: string; label: string; state: string; enabled: boolean; note: string }[];
-  owner?: string | null; practising?: boolean; llm?: { provider: string; model: string | null; billing: string | null; how_to_change: string } };
+  owner?: string | null; practising?: boolean; writing?: boolean; llm?: { provider: string; model: string | null; billing: string | null; how_to_change: string } };
 
 type Toast = { id: number; kind: "ok" | "error" | "warn"; text: string };
 type Ctx = { registry: Registry; session: Session; toast: (text: string, kind?: Toast["kind"]) => void;

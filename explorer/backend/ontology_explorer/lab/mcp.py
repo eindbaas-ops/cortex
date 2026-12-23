@@ -3,10 +3,13 @@
 Run:  scripts/explorer mcp [identity]            read-only (default identity: svc-support-agent)
       scripts/explorer mcp --write claude-agent  also offers the two propose tools
 
-Read tools: list_projects, find, get_record, follow_relations, search, trace, list_models, get_model.
-Propose tools (only with --write): propose_object, propose_link. A proposal is a draft: objects arrive with status
-'proposed', links with confidence 'inferred', both attributed to the agent identity. Nothing an agent proposes is
-approved, and only a person can accept (edit the status or confirm the link) or reject (retire) it.
+Read tools: list_projects, find, get_record, follow_relations, search, trace, list_models, get_model, review_queue.
+Logic tools (no data written): check_argument, check_consistency. A real solver (Z3) decides validity and finds
+countermodels; see logic.py for the notation.
+Write tools (only with --write): create_project, propose_object, propose_link, record_argument. A proposal is a draft:
+objects arrive with status 'proposed', links with confidence 'inferred', both attributed to the agent identity.
+Nothing an agent proposes is approved, and only a person can accept (edit the status or confirm the link) or reject
+(retire) it. Every object in a result carries a `url` that opens it in the Explorer.
 
 Every call runs with the identity's permissions through the same functions the HTTP API uses, so an agent never
 sees more than that identity. The app runs without this process.
@@ -50,8 +53,42 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"project": {"type": "string"}, "id": {"type": "string"},
                                                       "revision": {"type": "integer"}}, "required": ["project", "id"]}},
 ]
-PROPOSABLE = ("requirement", "criterion", "story", "feature", "decision", "question", "concept", "claim")
+FORMULA_HELP = ("First-order logic. Predicates start with a capital: Owns(a, x). Individuals are lower-case: ann, state. "
+                "Quantifiers: forall x y. ... / exists x. ... ; not ~ ; and & ; or | ; implies -> ; iff <-> ; equality a = b, a != b. "
+                "A capitalised name without brackets is a plain proposition: Raining.")
+TOOLS += [
+    {"name": "check_argument", "description": "Check with a solver whether a conclusion follows from premises. Returns valid "
+     "(and which premises it needs), invalid (with a countermodel: a situation where all premises hold and the conclusion "
+     "fails), premises_inconsistent, or undecided. Stores nothing. " + FORMULA_HELP,
+     "inputSchema": {"type": "object", "properties": {"premises": {"type": "array", "items": {"type": "string"}},
+                                                      "conclusion": {"type": "string"}}, "required": ["premises", "conclusion"]}},
+    {"name": "check_consistency", "description": "Can these statements all be true at once? If not, returns the smallest "
+     "clashing set. Use it to stress-test an idea against what else is believed. Stores nothing. " + FORMULA_HELP,
+     "inputSchema": {"type": "object", "properties": {"formulas": {"type": "array", "items": {"type": "string"}}},
+                     "required": ["formulas"]}},
+    {"name": "review_queue", "description": "What waits for the owner in a project: drafts to accept and inferred links to confirm.",
+     "inputSchema": {"type": "object", "properties": {"project": P}, "required": ["project"]}},
+]
+PROPOSABLE = ("requirement", "criterion", "story", "feature", "decision", "question", "concept", "claim", "proposition")
 WRITE_TOOLS = [
+    {"name": "create_project", "description": "Create a project in a workspace the agent may write to (see list_projects: writable_workspaces). "
+     "Use one project per line of thought, e.g. IDEAS for formalised ideas.",
+     "inputSchema": {"type": "object", "properties": {
+         "workspace": {"type": "string", "description": "Workspace slug"}, "key": {"type": "string", "description": "2-12 capitals, e.g. IDEAS"},
+         "name": {"type": "string"}, "purpose": {"type": "string"}}, "required": ["workspace", "key", "name"]}},
+    {"name": "record_argument", "description": "Check an argument with the solver and store it as drafts: each premise and the "
+     "conclusion become propositions (plain words plus formula), the argument carries the verdict and countermodel, and it is "
+     "linked to the concept, claim or question it formalizes. Record invalid arguments too: the countermodel is the point. " + FORMULA_HELP,
+     "inputSchema": {"type": "object", "properties": {
+         "project": P, "title": {"type": "string"}, "natural": {"type": "string", "description": "The argument in plain words"},
+         "premises": {"type": "array", "items": {"type": "object", "properties": {
+             "natural": {"type": "string"}, "formal": {"type": "string"},
+             "role": {"type": "string", "enum": ["premise", "definition", "assumption"]}}, "required": ["formal"]}},
+         "conclusion": {"type": "object", "properties": {"natural": {"type": "string"}, "formal": {"type": "string"}}, "required": ["formal"]},
+         "symbols": {"type": "string", "description": "Glossary: what each predicate and individual means, e.g. 'Granted(a,x): a gave x'"},
+         "formalizes": {"type": "array", "items": {"type": "string"}, "description": "Stable IDs of the concept/claim/question this makes precise"},
+         "rationale": {"type": "string"}},
+         "required": ["project", "title", "premises", "conclusion", "symbols"]}},
     {"name": "propose_object", "description": "Propose a new design object as a draft for the owner to accept or reject. "
      f"Types: {', '.join(PROPOSABLE)}. Give the evidence: stable IDs of sources or objects it is based on.",
      "inputSchema": {"type": "object", "properties": {
@@ -66,6 +103,12 @@ WRITE_TOOLS = [
                                                       "target": {"type": "string"}, "rationale": {"type": "string"}},
                      "required": ["project", "source", "type", "target", "rationale"]}},
 ]
+
+
+def _url(p, o=None) -> str:
+    base = f"http://127.0.0.1:{os.environ.get('EXPLORER_PORT', '8765')}"
+    pid = p["id"] if isinstance(p, dict) else p
+    return f"{base}/#/p/{pid}/map" + (f"?sel={o}" if o else "")
 
 
 def _project(conn, who, key):
@@ -90,9 +133,45 @@ def call_tool(conn: Connection, who: dict, name: str, args: dict, write: bool = 
         for w in core.list_workspaces(conn, who):
             for pr in rows(conn, """select p.id, p.key, p.name, p.purpose, (select count(*) from design_object o where o.project_id=p.id
                                     and o.retired_at is null) as objects from project p where p.workspace_id=:w order by p.key""", w=w["id"]):
-                out.append({"project": pr["key"], "name": pr["name"], "workspace": w["name"], "purpose": pr["purpose"],
-                            "objects": pr["objects"], "example": bool(w.get("is_example"))})
-        return {"projects": out}
+                out.append({"project": pr["key"], "name": pr["name"], "workspace": w["name"], "workspace_slug": w["slug"],
+                            "purpose": pr["purpose"], "objects": pr["objects"], "example": bool(w.get("is_example")),
+                            "url": _url(pr["id"])})
+        writable = [{"slug": w["slug"], "name": w["name"]} for w in core.list_workspaces(conn, who)
+                    if w.get("role") in ("owner", "editor") and not w.get("is_example")]
+        return {"projects": out, "writable_workspaces": writable}
+    if name in ("check_argument", "check_consistency"):
+        from .. import logic
+        if name == "check_argument":
+            return logic.check_argument([str(x) for x in args.get("premises") or []], str(args.get("conclusion") or ""))
+        return logic.check_consistency([str(x) for x in args.get("formulas") or []])
+    if name == "review_queue":
+        from .. import review
+        p = _project(conn, who, args.get("project"))
+        d = review.daily_review(conn, who, p["id"])
+        return {"drafts": [{"id": x["stable_id"], "type": x["type_key"], "title": x["title"], "by": x["by_handle"],
+                            "url": _url(p, x["id"])} for x in d["proposals"]],
+                "inferred_links": [{"source": l["source"], "relation": l["label"], "target": l["target"]} for l in d["proposed_links"]],
+                "open_decisions": [{"id": x["stable_id"], "title": x["title"]} for x in d["open_decisions"]],
+                "review_url": _url(p).replace("/map", "/review"),
+                "note": "Only the owner accepts drafts and confirms links, in the Explorer."}
+    if name in ("create_project", "record_argument"):
+        if not write:
+            raise ApiError(403, "read_only", "This MCP server is read-only. Start it with --write to allow proposals.")
+        if name == "create_project":
+            w = row(conn, """select w.id from workspace w join membership m on m.workspace_id=w.id and m.user_id=:u
+                             where w.slug=:s and m.role in ('owner','editor')""", u=who["id"], s=str(args.get("workspace") or ""))
+            if not w:
+                raise ApiError(403, "not_permitted", f"The agent cannot write to workspace '{args.get('workspace')}'. "
+                               f"The owner grants it with: scripts/explorer grant {args.get('workspace')} {who['handle']} editor")
+            pr = core.create_project(conn, who, w["id"], str(args.get("key") or ""), str(args.get("name") or ""),
+                                     str(args.get("purpose") or ""), "")
+            return {"project": pr["key"], "id": str(pr["id"]), "url": _url(pr["id"])}
+        from .. import arguments
+        p = _project(conn, who, args.get("project"))
+        r = arguments.record(conn, who, p["id"], str(args.get("title") or ""), str(args.get("natural") or ""),
+                             args.get("premises") or [], args.get("conclusion") or {}, str(args.get("symbols") or ""),
+                             args.get("formalizes") or [], str(args.get("rationale") or ""))
+        return r | {"url": _url(p, r["argument_id"])}
     if name == "find":
         p = _project(conn, who, args.get("project"))
         text = str(args.get("text") or "").strip()
@@ -100,12 +179,13 @@ def call_tool(conn: Connection, who: dict, name: str, args: dict, write: bool = 
         if text:
             hits = core.search(conn, who, text, p["id"], 60)
         else:
-            hits = rows(conn, f"""select o.stable_id, o.title, o.type_key from design_object o where o.project_id=:p
+            hits = rows(conn, f"""select o.id, o.stable_id, o.title, o.type_key from design_object o where o.project_id=:p
                                   and o.retired_at is null and {core.visible_sql('o')} order by o.type_key, o.stable_id limit 300""",
                         p=p["id"], u=who["id"])
         if t:
             hits = [h for h in hits if h["type_key"] == t]
-        return {"results": [{"id": h["stable_id"], "type": h["type_key"], "title": h["title"]} for h in hits]}
+        return {"results": [{"id": h["stable_id"], "type": h["type_key"], "title": h["title"],
+                             **({"url": _url(p, h["id"])} if h.get("id") else {})} for h in hits]}
     if name == "trace":
         from .. import library
         p = _project(conn, who, args.get("project"))
@@ -189,7 +269,7 @@ def _propose(conn, who, name, args) -> dict:
                 linked.append(b["stable_id"])
             except ApiError as e:
                 linked.append(f"{b['stable_id']} (not linked: {e.message})")
-        return {"proposed": o["stable_id"], "status": "proposed", "based_on": linked,
+        return {"proposed": o["stable_id"], "status": "proposed", "based_on": linked, "url": _url(p, o["id"]),
                 "note": "Draft only. The owner accepts it by changing its status, or rejects it by retiring it."}
     s, d = _obj(conn, who, p, args.get("source")), _obj(conn, who, p, args.get("target"))
     l = core.create_link(conn, who, str(args.get("type") or ""), s["id"], d["id"], "inferred", rationale[:2000],
@@ -203,7 +283,7 @@ def handle(conn_factory, who_handle: str, msg: dict, write: bool = False) -> dic
     method = msg.get("method")
     if method == "initialize":
         return {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
-                "serverInfo": {"name": "ontology-explorer" + ("" if write else " (read-only)"), "version": "0.3"}}}
+                "serverInfo": {"name": "ontology-explorer" + ("" if write else " (read-only)"), "version": "0.4"}}}
     if method in ("notifications/initialized", "initialized"):
         return None
     if method == "tools/list":

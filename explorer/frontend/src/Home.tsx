@@ -93,7 +93,7 @@ export function Home() {
         <button className="btn" onClick={doCapture} disabled={!capture.text.trim() || !all.length}>Capture</button>
       </section>
 
-      {session.owner && !session.practising && <WritingStrip />}
+      {session.owner && !session.practising && session.writing && <WritingStrip />}
 
       {digest.data && <Digest d={hasReal ? { ...digest.data, practice: null,
         reviews: digest.data.reviews.filter((r: any) => realIds.has(r.project_id)),
