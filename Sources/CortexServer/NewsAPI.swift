@@ -205,11 +205,12 @@ extension ComposerAPI {
 
     /// The record already kept for an address, whoever saved it (the clipper, Composer, the hub). A source wins over a bookmark.
     private func page(at url: String, linked: RecordID? = nil) throws -> Record? {
-        if let linked, let r = try store.record(linked), r.status != "Archived" { return r }
+        let known = try linked.flatMap { try store.record($0) }.flatMap { $0.status == "Archived" ? nil : $0 }
+        if let known, known.kind == .source { return known }
         let wanted = NewsStore.canonical(url)
         return try store.records(.init(kinds: Self.pageKinds))
             .filter { !($0.fields["url"] ?? "").isEmpty && $0.status != "Archived" && NewsStore.canonical($0.fields["url"]!) == wanted }
-            .min { ($0.kind == .source ? 0 : 1) < ($1.kind == .source ? 0 : 1) }
+            .min { ($0.kind == .source ? 0 : 1) < ($1.kind == .source ? 0 : 1) } ?? known
     }
 
     /// Keeps an item as a bookmark (a Link in CORTEX), or finds what was already kept.

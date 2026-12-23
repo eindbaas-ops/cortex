@@ -1260,8 +1260,18 @@ test("news hub API: bookmark, write on it, map; nothing can be published") {
     let after = try store.record(clip.id)!
     check(pasted == clip.id && after.body == clip.body && after.fields["citekey"] == "mine2026" && after.fields["authors"] == "Doe, J.", "clip untouched")
 
+    // Bookmarked in the hub first, clipped afterwards: writing uses the clip, not a second source.
+    var j = ParsedItem()
+    j.url = "https://later.example.org/q"; j.title = "Bookmarked, then clipped"; j.published = Date()
+    try news.ingest([j], feedID: NewsStore.id(for: "https://the-decoder.com/feed/"))
+    let later = NewsStore.id(for: j.url)
+    _ = call("POST", "news/items/\(later)/keep", [:])
+    let clipped = try store.save(Record(kind: .source, title: "Clip", body: "> Mine", fields: ["url": j.url]))
+    let used = (call("POST", "news/items/\(later)/draft", [:]).1 as? [String: Any])?["source"] as? String
+    check(used == clipped.id, "one source per page")
+
     check(((call("GET", "news/saved").1 as? [[String: Any]])?.first { $0["id"] as? String == rec }?["usedIn"] as? [Any])?.count == 1, "saved shows where it is used")
-    check(((call("GET", "news/map").1 as? [String: Any])?["edges"] as? [Any])?.count == 2, "map")
+    check(((call("GET", "news/map").1 as? [String: Any])?["edges"] as? [Any])?.count == 3, "map")
     let texts = call("PUT", "news/channels/\(m!.id)/x", ["text": "Hi"]).1 as? [[String: Any]] ?? []
     check(texts.first { $0["id"] as? String == "x" }?["text"] as? String == "Hi" && texts.count == Channel.allCases.count, "channel text kept")
     check(call("PUT", "news/channels/\(m!.id)/fax", ["text": "Hi"]).0 == 400, "unknown channel")
