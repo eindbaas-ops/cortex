@@ -31,6 +31,12 @@ def daily_review(conn: Connection, actor: dict, project_id, since=None) -> dict:
         from design_link l join link_type lt on lt.key=l.type_key join design_object s on s.id=l.source_id join design_object d on d.id=l.target_id
         where l.project_id=:p and l.confidence='inferred' and l.retired_at is null
           and not (s.id = any(cast(:hid as uuid[]))) and not (d.id = any(cast(:hid as uuid[]))) order by s.stable_id""", p=p["id"], hid=hid)
+    proposals = rows(conn, """
+        select o.id, o.stable_id, o.title, o.type_key, o.lock_version, o.attributes->>'statement' as statement,
+               u.handle as by_handle, u.kind as by_kind, o.updated_at
+        from design_object o left join app_user u on u.id=o.updated_by
+        where o.project_id=:p and o.status='proposed' and o.type_key <> 'decision' and o.retired_at is null
+          and not (o.id = any(cast(:hid as uuid[]))) order by o.type_key desc, o.stable_id""", p=p["id"], hid=hid)
     pending = rows(conn, """
         select f.id, f.stable_id, f.title, b.version_no as latest_version, b.approved_at,
                (select count(*) from audit_event e where e.project_id=f.project_id and e.created_at > b.approved_at
@@ -46,5 +52,6 @@ def daily_review(conn: Connection, actor: dict, project_id, since=None) -> dict:
                for r in cov["requirements"] if not r["criteria"]]
     return {"project": {"id": str(p["id"]), "name": p["name"]}, "since": since, "changed": changed,
             "open_questions": questions, "open_decisions": decisions, "proposed_links": proposed_links,
+            "proposals": proposals,
             "awaiting_approval": awaiting, "stale_evidence": stale, "missing_criteria": missing,
             "cycles": dependency_cycles(conn, p["id"])}

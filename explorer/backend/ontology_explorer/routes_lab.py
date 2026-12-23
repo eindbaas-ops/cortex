@@ -18,7 +18,8 @@ router = APIRouter()
 
 
 def actor_handle(x_explorer_actor: str | None = Header(default=None)) -> str:
-    return (x_explorer_actor or settings.default_actor).strip().lower()
+    from .identity import resolve
+    return resolve(x_explorer_actor)
 
 
 def run(handle: str, fn, *args, **kwargs):
@@ -486,6 +487,34 @@ def codebase_sync(pid: str, body: CodebaseIn, handle: str = A):
 def test_run(pid: str, body: TestRunIn, handle: str = A):
     from . import codebase
     return run(handle, codebase.import_test_run, pid, body.model_dump())
+
+
+class AssistAskIn(BaseModel):
+    query: str
+
+
+class DraftIn(BaseModel):
+    focus: str = ""
+
+
+@router.get("/api/assist/status")
+def assist_status():
+    from . import llm
+    return llm.status()
+
+
+@router.post("/api/projects/{pid}/assist/ask")
+def assist_ask(pid: str, body: AssistAskIn, handle: str = A):
+    """Claude answers from the passages the asker may read. Runs only on this request."""
+    from . import assist
+    return run(handle, assist.ask, pid, body.query)
+
+
+@router.post("/api/projects/{pid}/objects/{oid}/assist/draft-requirements")
+def assist_draft(pid: str, oid: str, body: DraftIn, handle: str = A):
+    """Claude reads a component's code and proposes requirements, criteria and test links for the owner to accept."""
+    from . import assist
+    return run(handle, assist.draft_requirements, pid, oid, body.focus)
 
 
 @router.get("/api/writing")

@@ -32,6 +32,36 @@ function useDetail(id: string, version: number) {
   return { d, err, reload: () => setTick((t) => t + 1), setD };
 }
 
+function DraftWithClaude({ d }: { d: any }) {
+  const P = useProject();
+  const { toast, session } = useApp();
+  const [focus, setFocus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState<any>(null);
+  if (!session.llm || session.llm.provider === "off") return null;
+  const go = async () => {
+    setBusy(true); setRes(null);
+    try {
+      const r = await api.post<any>(`/api/projects/${P.project.id}/objects/${d.id}/assist/draft-requirements`, { focus });
+      setRes(r); toast(`Claude proposed ${r.proposed.length} requirement${r.proposed.length === 1 ? "" : "s"}. Accept or reject them in Review.`);
+      await P.reload();
+    } catch (e: any) { toast(e.message, "error"); }
+    setBusy(false);
+  };
+  return (
+    <div className="card pad col gap small draft-claude">
+      <div className="row gap"><input className="grow" placeholder="Focus (optional), e.g. pairing and sessions" value={focus} onChange={(e) => setFocus(e.target.value)} />
+        <button className="btn btn-primary btn-sm" onClick={go} disabled={busy} title={session.llm.billing || ""}>{busy ? "Claude is reading the code…" : "Draft requirements with Claude"}</button></div>
+      {busy && <div className="muted">This reads the component's code and can take a minute or two.</div>}
+      {res && <div>
+        <div>Proposed: {res.proposed.map((x: any) => <a key={x.id} className="pill pill-soft" href={href(P.project.id, "map", { sel: x.id })}>{x.stable_id} {x.title}</a>)}</div>
+        {res.open_questions?.length > 0 && <div><b>Open questions</b><ul>{res.open_questions.map((q: string, i: number) => <li key={i}>{q}</li>)}</ul></div>}
+        <div className="muted">Read {res.code_read.length} file{res.code_read.length === 1 ? "" : "s"} · {res.llm?.model} · {res.llm?.seconds}s. Nothing is accepted until you accept it.</div>
+      </div>}
+    </div>
+  );
+}
+
 function FieldEditor({ name, schema, value, onChange }: { name: string; schema: any; value: any; onChange: (v: any) => void }) {
   if (schema?.enum) return (
     <select value={value || ""} onChange={(e) => onChange(e.target.value || null)}>
@@ -118,6 +148,7 @@ function ObjectInspector({ id }: { id: string }) {
           <label>Owner <input className="w-sm" value={draft.owner_label ?? d.owner_label} placeholder="who" onChange={(e) => setDraft({ ...draft, owner_label: e.target.value })} /></label>
           <span className="muted">edited {ago(d.updated_at)}{d.updated_by ? ` by ${d.updated_by}` : ""}</span>
         </div>
+        {d.type_key === "service" && d.design_state === "observed" && d.attributes.code_ref?.root && P.project.role === "owner" && <DraftWithClaude d={d} />}
         {(d.type_key === "db_column" || d.type_key === "db_table") && d.attributes.logical_id && (
           <div className="row gap small"><code className="muted">{d.attributes.logical_id}</code>
             <button className="btn btn-sm" onClick={() => navigate(href(P.project.id, "data", { sel: d.id, col: d.attributes.logical_id }))}>Show in data model →</button></div>

@@ -22,6 +22,7 @@ COMMON = {
     "code_ref": {"type": "object", "additionalProperties": {"type": ["string", "integer", "null"]}},
     # the latest real test run that touched this object: {commit, outcome, ran_at, runner}
     "last_run": {"type": "object", "additionalProperties": {"type": ["string", "integer", "null"]}},
+    "evidence": {"type": "array", "items": {"type": "string", "maxLength": 300}, "maxItems": 20},
     "metrics": {"type": "object", "additionalProperties": {"type": ["integer", "number"]}},
 }
 

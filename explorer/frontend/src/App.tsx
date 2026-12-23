@@ -35,7 +35,6 @@ export function App() {
   if (!session || !registry) return <div className="boot"><Loading label="Opening workspace" /></div>;
 
   const typeOf = (k: string) => registry.object_types.find((t) => t.key === k);
-  const disabled = session.integrations.filter((i) => !i.enabled);
   return (
     <AppCtx.Provider value={{ registry, session, toast, typeOf, reloadSession: load }}>
       <div className="app">
@@ -48,17 +47,22 @@ export function App() {
             <span>Search title, ID or column</span><Kbd>⌘K</Kbd>
           </button>
           <details className="integrations">
-            <summary title="External integrations">
-              <span className="dot dot-off" /> Local only
+            <summary title="What the Explorer is connected to">
+              <span className={`dot ${session.integrations.some((i) => i.enabled) ? "dot-on" : "dot-off"}`} /> Connected
             </summary>
             <div className="popover">
-              <div className="popover-title">External integrations</div>
-              <p className="muted small">The Explorer is fully usable with every integration below disabled. Nothing here is contacted.</p>
-              {disabled.map((i) => (
-                <div key={i.key} className="integration-row"><b>{i.label}</b> <span className="pill">{i.state}</span><div className="muted small">{i.note}</div></div>
+              <div className="popover-title">Connections on this machine</div>
+              {session.integrations.map((i) => (
+                <div key={i.key} className="integration-row"><b>{i.label}</b> <span className={`pill ${i.enabled ? "pill-ok" : ""}`}>{i.state}</span><div className="muted small">{i.note}</div></div>
               ))}
             </div>
           </details>
+          {session.owner ? (
+            session.practising ? (
+              <span className="actor"><span className="pill sim-pill" title="A fictional practice persona. It can only see the example workspaces.">practising as {session.actor.display_name}</span>
+                <button className="btn btn-sm" onClick={() => { setActor(""); load(); navigate("#/"); }}>Back to my work</button></span>
+            ) : <span className="actor muted small" title="This Explorer runs on your machine and only listens to this machine.">{session.actor.display_name} · this Mac</span>
+          ) : (
           <label className="actor" title="Local identity selector. There is no real authentication: switching identities is a simulation. The server enforces each identity's workspace membership and grants.">
             <span className="muted small">as</span>
             <select value={getActor() || session.actor.handle} onChange={(e) => { setActor(e.target.value); load(); navigate("#/"); }}>
@@ -68,6 +72,7 @@ export function App() {
             </select>
             <span className="pill sim-pill" title="No real sign-in. Approvals made here are local and simulated.">simulation</span>
           </label>
+          )}
         </header>
         <main className="main">
           {route.page === "home" ? <Home key={session.actor.handle} /> : route.page === "library" ? <LibraryPage key={session.actor.handle} /> : route.page === "writing" ? <WritingPage key={session.actor.handle} /> : <ProjectPage key={route.projectId + session.actor.handle} route={route} />}

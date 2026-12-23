@@ -90,6 +90,22 @@ def _summary(d: Path, files: list[Path]) -> str:
     main = [f for f in files if f.stem in (d.name, "main", "index", "app", "background")
             or (suffix != d.name and f.stem.endswith(suffix))]
     rest = sorted((f for f in files if f not in main), key=lambda f: -len(PUBLIC_TYPE.findall(_read(f))))
+    # best: a doc-comment block written directly above a public type, read as a paragraph
+    for f in main + rest:
+        if f.suffix != ".swift":
+            continue
+        lines = _read(f).splitlines()
+        for i, line in enumerate(lines):
+            if not re.match(r"^\s*public\s+(?:final\s+)?(?:class|struct|enum|actor|protocol)\b", line):
+                continue
+            block, j = [], i - 1
+            while j >= 0 and lines[j].strip().startswith("///"):
+                block.insert(0, lines[j].strip()[3:].strip())
+                j -= 1
+            text = " ".join(x for x in block if x and not x.startswith(("-", "#", "`"))).strip()
+            if len(text) >= 30:
+                sentences = re.split(r"(?<=[.!?])\s+", text)
+                return " ".join(sentences[:2])[:400]
     for f in main + rest:
         if f.suffix in (".css", ".html"):
             continue
@@ -233,7 +249,7 @@ def sync(conn: Connection, actor: dict, project_id, path: str, docs: bool = True
         seen.add(m["path"])
         attrs = {"responsibility": m["summary"] or f"{m['kind']} {m['name']}", "owning_system": root.name,
                  "interface": ", ".join(m["public_types"]),
-                 "code_ref": {"repository": repo, "path": m["path"], "commit": commit, "kind": m["kind"],
+                 "code_ref": {"repository": repo, "root": str(root), "path": m["path"], "commit": commit, "kind": m["kind"],
                               "generated_responsibility": m["summary"] or f"{m['kind']} {m['name']}"},
                  "metrics": {"files": m["files"], "lines": m["lines"]}}
         _upsert(conn, actor, p["id"], "service", "path", m["path"], m["name"], attrs, reason, cc)
@@ -273,8 +289,14 @@ def sync(conn: Connection, actor: dict, project_id, path: str, docs: bool = True
         r = ingest.run(conn, actor, c["id"], "sync")
         report["docs"] = {"connector_id": str(c["id"]), **r["stats"]}
     core.audit(conn, actor, p["workspace_id"], p["id"], "sync", "project", p["id"],
-               f"Synced repository {root.name} at {commit[:7]}: components {cc}, tests {tc}")
+               f"Read {root.name} at {commit[:7]}: {_said(cc, 'component')}; {_said(tc, 'test')}")
     return report
+
+
+def _said(c: dict, noun: str) -> str:
+    total = sum(c[k] for k in ("created", "updated", "unchanged"))
+    changes = [f"{c[k]} {k}" for k in ("created", "updated", "retired") if c[k]]
+    return f"{total} {noun}{'' if total == 1 else 's'}" + (f" ({', '.join(changes)})" if changes else ", no changes")
 
 
 def _record_schema(conn, actor, p, repo, commit, name, content, cov, reason) -> dict:

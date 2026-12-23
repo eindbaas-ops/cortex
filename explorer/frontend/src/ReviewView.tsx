@@ -31,7 +31,15 @@ function Daily() {
   const Item = ({ id, children }: { id?: string; children: React.ReactNode }) => (
     <button className={`q-item ${id && P.sel?.kind === "object" && P.sel.id === id ? "on" : ""}`} onClick={() => id && P.select(id)}>{children}</button>
   );
-  const total = d.awaiting_approval.length + d.open_decisions.length + d.proposed_links.length + d.stale_evidence.length + d.missing_criteria.length + d.cycles.length;
+  const props: any[] = d.proposals || [];
+  const decide = async (x: any, accept: boolean) => {
+    try {
+      if (accept) await api.patch(`/api/objects/${x.id}`, { expected_version: x.lock_version, status: "open", reason: "Accepted in review" });
+      else await api.post(`/api/objects/${x.id}/retire`, { expected_version: x.lock_version, reason: "Rejected in review" });
+      toast(accept ? `Accepted ${x.stable_id}` : `Rejected ${x.stable_id}`); P.reload();
+    } catch (e: any) { toast(e.message, "error"); }
+  };
+  const total = props.length + d.awaiting_approval.length + d.open_decisions.length + d.proposed_links.length + d.stale_evidence.length + d.missing_criteria.length + d.cycles.length;
   return (
     <div className="daily">
       <div className="row gap">
@@ -49,6 +57,18 @@ function Daily() {
               {f.latest_version ? `${f.changes_since} change(s) since baseline v${f.latest_version}: approve a new version?` : "never approved: review and approve v1"}</span></Item>
           ))}
           {d.open_decisions.map((x: any) => <Item key={x.id} id={x.id}><TypeTag type="decision" compact /><Id>{x.stable_id}</Id> {x.question || x.title} <span className="pill">{x.status}</span></Item>)}
+        </section>
+      )}
+      {props.length > 0 && (
+        <section className="q"><h3>Drafts to accept <span className="muted small">proposed by Claude or another agent; nothing counts until you accept it</span></h3>
+          {props.map((x: any) => (
+            <div key={x.id} className="q-row">
+              <button className="q-item grow" onClick={() => P.select(x.id)}><TypeTag type={x.type_key} compact /><Id>{x.stable_id}</Id> {x.title}
+                {x.statement && <span className="muted small"> {x.statement}</span>}{x.by_kind === "service" && <span className="pill pill-soft">Claude</span>}</button>
+              <button className="btn btn-sm" onClick={() => decide(x, true)}>Accept</button>
+              <button className="btn btn-sm btn-ghost" onClick={() => decide(x, false)}>Reject</button>
+            </div>
+          ))}
         </section>
       )}
       {d.proposed_links.length > 0 && (

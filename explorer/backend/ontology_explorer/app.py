@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from . import catalog, composer_adapter, core, evidence, github_preview, review, spec_export
 from .config import settings
 from .core import ApiError
-from .db import rows, tx
+from .db import row, rows, tx
 from .registry import registry_json, sync_registry
 from .routes_lab import router as lab_router
 
@@ -37,7 +37,8 @@ async def api_error(_: Request, e: ApiError):
 
 
 def actor_handle(x_explorer_actor: str | None = Header(default=None)) -> str:
-    return (x_explorer_actor or settings.default_actor).strip().lower()
+    from .identity import resolve
+    return resolve(x_explorer_actor)
 
 
 def with_actor(handle: str = Depends(actor_handle)):
@@ -174,7 +175,12 @@ def session(handle: str = Depends(with_actor)):
     with tx() as conn:
         actor = core.get_actor(conn, handle)
         users = rows(conn, "select handle, display_name, kind, simulated, role_label from app_user order by simulated, kind, handle")
-    return {"actor": actor, "users": users, "product_name": settings.product_name,
+        if settings.owner:  # you, and the fictional practice personas; nobody else can be picked
+            users = [u for u in users if u["handle"] == settings.owner or u["simulated"]]
+        me = row(conn, "select simulated from app_user where handle=:h", h=handle)
+    from . import llm
+    return {"actor": actor, "users": users, "product_name": settings.product_name, "owner": settings.owner or None,
+            "practising": bool(me and me["simulated"]), "llm": llm.status(),
             "integrations": settings.integrations(), "bind": "127.0.0.1"}
 
 

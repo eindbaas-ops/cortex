@@ -18,12 +18,34 @@ The practice workspace (`example-delta`) is a simulation. Everything below works
 Put them in `explorer/local.env`, which is git-ignored. Every `scripts/explorer` command reads it, and a variable already set in the shell takes precedence.
 
 ```
+EXPLORER_OWNER=ramon                                                # this machine is yours: no person switcher
+EXPLORER_LLM=claude-code                                            # or anthropic, or off
 EXPLORER_PORT=8790
 EXPLORER_PG_PORT=54339
 EXPLORER_FOLDER_ROOTS=/Users/you/Developer:/Users/you/Documents   # folders the connectors may read
 EXPLORER_DESK_URL=https://desk.example/desk                         # shown as "Editorial desk" in Writing
 # CORTEX_DB=/path/to/cortex.sqlite   # only if not at ~/Library/Application Support/Cortex/cortex.sqlite
 ```
+
+## Owner mode
+
+With `EXPLORER_OWNER` set, the Explorer acts as you, labelled "you · this Mac", and the identity switcher is gone.
+The fictional practice personas are still there under **Practice and examples** at the bottom of Home. They can only
+see the example workspaces, and **Back to my work** returns you. Home leads with your own projects and Writing; the
+practice material sits in that collapsed shelf and is not deleted.
+
+## Built-in Claude
+
+- **Ask Claude** (Retrieval → Ask): Claude answers from the passages you may read, with references. A reference it
+  was not given is dropped and reported.
+- **Draft requirements with Claude** (select a component that was read from code): Claude reads the component's
+  code and proposes requirements with acceptance criteria, linked to the component and to the real tests that check
+  them. They appear under **Review → Drafts to accept**; nothing counts until you accept it.
+
+`EXPLORER_LLM=claude-code` runs the Claude Code signed in on this machine, with its tools and MCP servers switched
+off. No API key, and it counts toward that Claude plan's usage. `EXPLORER_LLM=anthropic` uses the Anthropic API
+instead (`pip install anthropic`, then `ant auth login` or ANTHROPIC_API_KEY), billed per use. `EXPLORER_LLM_MODEL`
+picks the model (default `claude-opus-5-6`). Claude runs only when you click; nothing runs in the background.
 
 ## Specify a real codebase
 

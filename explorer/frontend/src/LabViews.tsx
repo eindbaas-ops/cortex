@@ -603,6 +603,17 @@ function Ask() {
   const [r, setR] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const isOwner = P.project.role === "owner";
+  const { session } = useApp();
+  const [ai, setAi] = useState<any>(null);
+  const [thinking, setThinking] = useState(false);
+  const lab = P.project.workspace_slug === "example-delta";
+  const askClaude = async () => {
+    if (!q.trim()) return;
+    setThinking(true); setAi(null);
+    try { setAi(await api.post(`/api/projects/${P.project.id}/assist/ask`, { query: q })); }
+    catch (e: any) { toast(e.message, "error"); }
+    setThinking(false);
+  };
   const go = async () => {
     if (!q.trim()) return;
     setBusy(true);
@@ -618,8 +629,21 @@ function Ask() {
         <label className="small">in force on <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} /></label>
         <input className="w-label" placeholder="Run label (optional)" value={label} onChange={(e) => setLabel(e.target.value)} />
         {isOwner && <label className="small row gap" title="Show what was hidden from this identity. Owners only."><input type="checkbox" checked={diag} onChange={(e) => setDiag(e.target.checked)} /> diagnostics</label>}
-        <button className="btn btn-primary" onClick={go} disabled={busy || !q.trim()}>{busy ? "Searching…" : "Ask"}</button>
+        {!lab && session.llm?.provider !== "off" && <button className="btn btn-primary" onClick={askClaude} disabled={thinking || !q.trim()}
+          title={session.llm?.billing || ""}>{thinking ? "Claude is reading…" : "Ask Claude"}</button>}
+        <button className={`btn ${!lab && session.llm?.provider !== "off" ? "" : "btn-primary"}`} onClick={go} disabled={busy || !q.trim()}>{busy ? "Searching…" : lab ? "Ask" : "Find passages"}</button>
       </div>
+      {ai && (
+        <div className="card pad col gap ai-answer">
+          <div className="row gap"><b>Claude</b><span className="pill">{ai.status?.replace(/_/g, " ")}</span>
+            {ai.llm && <span className="muted small">{ai.llm.model} via {ai.llm.provider === "claude-code" ? "Claude Code" : "Anthropic API"} · {ai.llm.seconds}s</span>}</div>
+          <div className="pre-wrap">{ai.answer}</div>
+          {ai.citations?.length > 0 && <div className="small"><b>Sources</b> {ai.citations.map((c: any) => <span key={c.source + c.locator} className="pill pill-soft">{c.source} {c.locator} · {c.title}</span>)}</div>}
+          {ai.gaps?.length > 0 && <div className="small"><b>Not in the sources</b><ul>{ai.gaps.map((g: string, i: number) => <li key={i}>{g}</li>)}</ul></div>}
+          {ai.dropped_citations?.length > 0 && <div className="small muted">Claude cited {ai.dropped_citations.join(", ")}, which it was not given; those were left out.</div>}
+          <div className="muted small">Claude saw only the {ai.retrieval?.passages?.length || 0} passages you may read, listed under Find passages.</div>
+        </div>
+      )}
       {isOwner && P.project.workspace_slug === "example-delta" && <p className="muted small">Asking as a persona previews what that simulated identity would see. The server applies its permissions, not yours.</p>}
       {r && (
         <>

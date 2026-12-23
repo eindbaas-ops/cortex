@@ -72,6 +72,9 @@ function MapInner({ savedViews, onViewsChange }: { savedViews: any[]; onViewsCha
 
   const visible = useMemo(() => {
     let objs = P.objects.filter((o) => !types || types.has(o.type_key));
+    // A schema read from code brings a hundred columns; they live in the Data model view, not on the map,
+    // unless you filter for them or focus on one.
+    if (!types && !focus && P.objects.filter((o) => o.type_key === "db_column").length > 30) objs = objs.filter((o) => o.type_key !== "db_column");
     if (focus) {
       const keep = new Set([focus.id]);
       let frontier = [focus.id];

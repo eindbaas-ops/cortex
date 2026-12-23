@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { api } from "./api";
+import { api, setActor } from "./api";
 import { ago, Empty, ErrorBox, href, Loading, navigate, useApp, useAsync } from "./util";
 
 const KIND_LABEL: Record<string, string> = { research: "Research", venture: "Ventures", client: "Clients", personal: "Personal" };
@@ -21,7 +21,7 @@ function MiniMap({ mini }: { mini: { nodes: [number, number, string][]; links: [
 }
 
 export function Home() {
-  const { toast } = useApp();
+  const { toast, session } = useApp();
   const { data, error, loading, reload } = useAsync(() => api.get<{ workspaces: any[] }>("/api/home"), []);
   const digest = useAsync(() => api.get<any>("/api/home/digest"), []);
   const [creating, setCreating] = useState<string | null>(null);
@@ -31,7 +31,14 @@ export function Home() {
 
   if (loading && !data) return <div className="page"><Loading label="Loading projects" /></div>;
   if (error) return <div className="page"><ErrorBox error={error} onRetry={reload} /></div>;
-  const wss = data!.workspaces;
+  // Your own work leads. Fictional practice material and examples sit at the bottom, out of the way, unless they
+  // are all there is (a fresh install, or practising as a persona).
+  const everything = data!.workspaces;
+  const realWs = everything.filter((w) => !w.is_example);
+  const hasReal = realWs.some((w) => w.projects.length);
+  const wss = hasReal ? realWs : everything;
+  const practiceWs = hasReal ? everything.filter((w) => w.is_example && w.projects.length) : [];
+  const realIds = new Set(wss.flatMap((w) => w.projects.map((p: any) => p.id)));
   const all = wss.flatMap((w) => w.projects.map((p: any) => ({ ...p, workspace: w })));
   const recent = [...all].sort((a, b) => (b.last_seen_at || b.updated_at || "").localeCompare(a.last_seen_at || a.updated_at || ""))[0];
 
@@ -86,7 +93,12 @@ export function Home() {
         <button className="btn" onClick={doCapture} disabled={!capture.text.trim() || !all.length}>Capture</button>
       </section>
 
-      {digest.data && <Digest d={digest.data} />}
+      {session.owner && !session.practising && <WritingStrip />}
+
+      {digest.data && <Digest d={hasReal ? { ...digest.data, practice: null,
+        reviews: digest.data.reviews.filter((r: any) => realIds.has(r.project_id)),
+        decisions: digest.data.decisions.filter((r: any) => realIds.has(r.project_id)),
+        affected: digest.data.affected.filter((r: any) => realIds.has(r.project_id)) } : digest.data} />}
 
       {wss.filter((ws) => ws.projects.length || creating === ws.id).map((ws) => (
         <section key={ws.id} className="space">
@@ -128,6 +140,7 @@ export function Home() {
           </div>
         </section>
       ))}
+      {practiceWs.length > 0 && <PracticeShelf wss={practiceWs} practice={digest.data?.practice} />}
       {wss.some((ws) => !ws.projects.length && creating !== ws.id) && (
         <section className="space empty-spaces">
           <span className="muted small">Empty spaces:</span>
@@ -138,6 +151,59 @@ export function Home() {
         </section>
       )}
     </div>
+  );
+}
+
+function WritingStrip() {
+  const w = useAsync(() => api.get<any>("/api/writing").catch(() => null), []);
+  const d = w.data;
+  if (!d || !d.connected) return null;
+  const order = ["Drafting", "In review", "Approved", "Awaiting confirmation", "Live", "Revised"];
+  const latest = d.pieces[0];
+  return (
+    <section className="digest" aria-label="Writing">
+      <a className="digest-card" href="#/writing">
+        <h3>Writing</h3>
+        <div className="small">{order.filter((s) => d.counts[s]).map((s) => `${d.counts[s]} ${s.toLowerCase()}`).join(" · ") || "No pieces yet"}</div>
+        {latest && <div className="small muted">Latest: <b>{latest.title}</b> · {latest.stage} · {ago(latest.updated_at)}</div>}
+      </a>
+    </section>
+  );
+}
+
+function PracticeShelf({ wss, practice }: { wss: any[]; practice: any }) {
+  const { session } = useApp();
+  const personas = session.users.filter((u) => u.simulated);
+  return (
+    <details className="space practice-shelf">
+      <summary><b>Practice and examples</b> <span className="muted small">fictional data for learning the Explorer; your work never mixes with it</span></summary>
+      {practice?.exercise && (
+        <a className="digest-card practice" href={href(practice.project_id, "practice", { ex: practice.exercise.key })}>
+          <h3>Continue practice</h3>
+          <div><span className="pill pill-soft">Module {practice.exercise.module}</span> <b>{practice.exercise.title}</b></div>
+          <div className="small">{practice.done} of {practice.total} exercises submitted</div>
+        </a>
+      )}
+      {session.owner && personas.length > 0 && (
+        <label className="small row gap">Practise as a persona
+          <select value="" onChange={(e) => { if (e.target.value) { setActor(e.target.value); window.location.hash = "#/"; window.location.reload(); } }}>
+            <option value="">choose…</option>{personas.map((u) => <option key={u.handle} value={u.handle}>{u.display_name}</option>)}
+          </select></label>
+      )}
+      {wss.map((ws) => (
+        <div key={ws.id}>
+          <h3 className="small">{ws.name} <span className="muted">example data, removable</span></h3>
+          <div className="tiles">
+            {ws.projects.map((p: any) => (
+              <a key={p.id} className="tile" href={href(p.id, p.last_view || "map")}>
+                <div className="tile-body"><div className="tile-title"><span className="key">{p.key}</span> {p.name}</div>
+                  <div className="tile-purpose">{p.purpose}</div></div>
+              </a>
+            ))}
+          </div>
+        </div>
+      ))}
+    </details>
   );
 }
 
