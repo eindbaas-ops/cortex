@@ -150,6 +150,8 @@ case "$cmd" in
     export_env
     export EXPLORER_DATABASE_URL="postgresql+psycopg://explorer_admin@127.0.0.1:$PGPORT/explorer_test"
     export EXPLORER_TEST_RESET=1
+    # tests set up their own identities and model; machine settings from local.env must not leak in
+    unset EXPLORER_OWNER EXPLORER_LLM EXPLORER_CLAUDE_BIN EXPLORER_LLM_MODEL EXPLORER_DESK_URL CORTEX_DB
     (cd "$ROOT/backend" && PY -m pytest -q "$@")
     ;;
   backup)
