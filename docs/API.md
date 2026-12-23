@@ -42,6 +42,7 @@ Everything goes in the URL fragment, so it stays in the browser:
 | `#file=<record-id>` | A new capture filed under that record |
 | `#open=<record-id>` | That record |
 | `#article=<article-id>` | The manuscript behind a Convergency article (Convergency's private editorial links) |
+| `#view=hub` | The news hub (`hub.html`); `tab=channels&piece=<manuscript-id>` opens a piece's channel texts |
 | `#pair=<code>` | Pairing; can be combined with any of the above |
 
 `cortex composer link [--mode m] [--text t] [--title t] [--url u] [--file id] [--open id] [--article id]`
@@ -66,6 +67,7 @@ All under `/api/v1/`, JSON in and out, a session token required except for `heal
 | `POST records/:id/checkpoint` `{label}` | Keep a named version |
 | `POST records/:id/submit-for-review` `{version}` | Draft manuscript → Review. Requires `version` (stale gives `409 {current}`); a manuscript that is not a Draft gives 422 and changes nothing. It cannot approve or publish. |
 | `POST records/:id/ask` `{question, version}` | Research dialogue: appends the question and starts an agent request; the answer arrives as a proposal |
+| `POST records/:id/verify` `{version}` | A person checked this source against the original. Version-checked; sources only |
 | `POST links` `{from, to, relation}` | Connect two records |
 | `GET graph/:id?depth=1\|2` | Neighbourhood for the canvas (at most 120 nodes) |
 | `GET citations?q=` | Sources that can be cited, with citation keys and verification state |
@@ -78,6 +80,34 @@ All under `/api/v1/`, JSON in and out, a session token required except for `heal
 | `GET articles/:article-id` | The publication record and manuscript behind a Convergency article |
 | `GET publication/:id` | Read-only publication state and checks for a manuscript: `status`, `approvedAt`, `revisionNumber`, `publishedAt`, `publicURL`, `awaitingConfirmation`, `issues: [{severity: blocking\|warning, message}]` |
 | `GET slug-suggestion?title=` | `{slug}`: the slug the app's **Suggest** button would make for this title |
+
+## News hub
+
+`web/composer/hub.html` shows news, saved pages, a map of all records, channel texts and sources. News lives in
+`news.sqlite` beside the database: a stream that comes and goes, so it stays out of search, the inbox and backups.
+Keeping an item makes it a record. The process that serves the port checks all sources every half hour.
+
+Only public web addresses are fetched (never this Mac or its network, also after a redirect), without cookies and with a
+size limit. Pages are reduced to plain text; pictures are recognised by their bytes, stored and served by CORTEX.
+
+| Route | Purpose |
+|---|---|
+| `GET news` | The stream (45 days), watches, and when it was refreshed |
+| `POST news/refresh` | Check all sources now |
+| `POST news/items` `{url}` | An item for any address; fetches the page |
+| `GET news/items/:id` | An item and its article: `state` is empty, `waiting`, `ok` or `failed` |
+| `PUT news/items/:id` `{read, hidden}` | Mark it |
+| `POST news/items/:id/fetch` | Fetch the article |
+| `GET news/items/:id/image` | Its picture; 202 while it is being fetched |
+| `POST news/items/:id/keep` \| `unkeep` | Bookmark (a Link record), or archive the bookmark |
+| `POST news/items/:id/draft` `{new}` | Turns the page into an unverified source and returns a Draft manuscript that cites it: the one already begun, unless `new` |
+| `GET news/saved`, `POST news/saved/:record/archive` | Sources, links and quotations; put a bookmark away |
+| `POST news/draft` `{recordID, new}` | The same draft, from a saved record |
+| `GET news/map` | Records (at most 700, newest first) and the links between them |
+| `GET news/feeds`, `PUT news/feeds/:id` `{title, topic, enabled}` | Sources |
+| `POST news/feeds` `{url, topic}` → `{job}`, `GET news/feeds/jobs/:job` | Add a site: its feed is looked up, else its news page is read |
+| `POST news/watches` `{name, words}`, `POST news/watches/:id/remove` | Words to watch for |
+| `GET news/channels/:manuscript`, `PUT news/channels/:manuscript/:channel` `{text}` | Texts per channel. An empty text goes back to the prepared one. Sending is done in the app's Publications screen, after approval |
 
 Errors are `{"error": "…"}` with a fitting status: 400 bad input, 401 not signed in, 403 cross-origin,
 404 unknown, 409 version conflict, 421 unknown host, 422 refused by the store or the workflow.

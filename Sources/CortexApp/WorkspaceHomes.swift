@@ -591,6 +591,7 @@ struct RadarsHome: View {
 
         OverviewPage {
             PageHeader(eyebrow: "Strategy, opportunities, ventures and market knowledge", title: "Radars") {
+                Button { WebComposer.shared.open(store: model.store, context: [("view", "hub")]) } label: { Label("Open News Hub", systemImage: "newspaper") }
                 Button { model.newRecord(kind: .opportunity) } label: { Label("New Opportunity", systemImage: "plus") }
             }
             Picker("Area", selection: $area) {

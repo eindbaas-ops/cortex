@@ -1,4 +1,5 @@
 import CortexDomain
+import CortexNews
 import CortexPublish
 import CortexStore
 import CortexWriting
@@ -35,6 +36,12 @@ public final class ComposerAPI {
     let auth: APIAuth
     /// Starts an agent for a request; replaceable in tests.
     public var startAgent: (AgentRequest, RecordStore) -> Bool = { AgentRunner.start($0, store: $1) }
+
+    /// The news stream, opened when it is first needed (docs/API.md, "News hub").
+    lazy var news: Result<NewsStore, Error> = Result { try NewsStore(path: NewsStore.path(besideDatabase: store.db.path)) }
+    /// Fetches feeds and articles; nil when this server does not go online (tests).
+    public var refresher: NewsRefresher?
+    let feedJobs = FeedJobs()
 
     public init(store: RecordStore, config: Config) {
         self.store = store
@@ -101,6 +108,7 @@ public final class ComposerAPI {
             let body = try decode(CheckpointIn.self, r)
             return .json(RevisionDTO(try store.checkpoint(p[1], label: body.label ?? "")), status: 201)
         case ("POST", 3, "records") where p[2] == "ask": return try ask(p[1], r)
+        case ("POST", 3, "records") where p[2] == "verify": return try verify(p[1], r)
         case ("POST", 3, "records") where p[2] == "submit-for-review": return try submitForReview(p[1], r)
         case ("GET", 2, "revisions"):
             guard let rev = try store.revision(p[1]) else { throw Self.notFound() }
@@ -131,6 +139,7 @@ public final class ComposerAPI {
         case ("GET", 1, "slug-suggestion"):
             // The same rule the approval check uses, so Composer never suggests a slug CORTEX would refuse.
             return .json(["slug": PublicationService.suggestSlug(r.query["title"] ?? "")])
+        case (_, _, "news"): return try newsRoute(r, Array(p.dropFirst()))
         default:
             return .error(404, "No such route. Publishing, approval and deletion are done in the CORTEX app.")
         }
@@ -390,6 +399,19 @@ public final class ComposerAPI {
         return .json(try detailDTO(id))
     }
 
+    /// A person has compared a source with the original (the app's "Verified"). Version-checked, so it always
+    /// applies to the details that were on their screen.
+    private func verify(_ id: RecordID, _ r: HTTPRequest) throws -> HTTPResponse {
+        let i = try decode(SubmitIn.self, r)
+        guard var rec = try store.record(id) else { throw Self.notFound() }
+        guard rec.kind == .source else { throw Self.bad("Only sources are checked here.") }
+        guard let v = i.version else { throw Self.bad("version is required: send the version you last saw") }
+        if rec.version != v { throw StoreError.conflict(current: rec) }
+        rec.verified = true
+        _ = try store.save(rec)
+        return .json(try detailDTO(id))
+    }
+
     private func publication(_ id: RecordID) throws -> HTTPResponse {
         guard let m = try store.record(id), m.kind == .manuscript else { throw Self.notFound("Not a manuscript") }
         let s = try store.publicationState(id)
@@ -416,7 +438,7 @@ public final class ComposerAPI {
         return HTTPResponse(status: 200, headers: h, body: data)
     }
 
-    private func decode<T: Decodable>(_ t: T.Type, _ r: HTTPRequest) throws -> T {
+    func decode<T: Decodable>(_ t: T.Type, _ r: HTTPRequest) throws -> T {
         guard r.headers["content-type"]?.hasPrefix("application/json") == true else { throw Self.bad("Send JSON") }
         do { return try JSONDecoder().decode(t, from: r.body) } catch { throw Self.bad("Invalid request: \(error)") }
     }

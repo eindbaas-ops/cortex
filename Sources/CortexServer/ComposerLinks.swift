@@ -1,3 +1,4 @@
+import CortexNews
 import CortexStore
 import Foundation
 
@@ -7,6 +8,7 @@ import Foundation
 ///   #pair=<code>                 one-time pairing for a browser that has no session yet
 ///   #mode=quick|source|dialogue|concept|longform [&text=…] [&title=…] [&url=…] [&file=<record id>]
 ///   #open=<record id>            continue an existing record
+///   #view=hub                    the news hub (news, saved pages, map, channels)
 ///   #article=<Convergency article id>   private editorial link from Convergency
 public enum ComposerLinks {
     public static let defaultPort: UInt16 = 4310
@@ -81,10 +83,23 @@ public final class ComposerHost {
     public init(databasePath: String, port: UInt16, extraHosts: [String] = []) throws {
         let store = try RecordStore(path: databasePath)
         api = ComposerAPI(store: store, config: .init(port: port, extraHosts: extraHosts, webRoot: ComposerLinks.webRoot()))
+        // A hub without fresh news is still a hub: Composer must start even if the news file cannot be opened.
+        api.refresher = try? NewsRefresher(path: NewsStore.path(besideDatabase: databasePath))
         let api = api
         server = try HTTPServer(port: port) { api.handle($0) }
     }
 
-    public func start(ready: (@Sendable (Error?) -> Void)? = nil) { server.start(ready: ready) }
-    public func stop() { server.stop() }
+    public func start(ready: (@Sendable (Error?) -> Void)? = nil) {
+        let refresher = api.refresher
+        server.start { error in
+            // Only the process that serves the port fetches news.
+            if error == nil { refresher?.start() }
+            ready?(error)
+        }
+    }
+
+    public func stop() {
+        api.refresher?.stop()
+        server.stop()
+    }
 }

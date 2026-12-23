@@ -127,6 +127,7 @@ struct PublicationPanel: View {
                 }
 
                 actions(m, blocking: blocking, state: state, config: config)
+                ChannelsSection(manuscript: m, publicURL: state?.publicURL)
 
                 if let s = state, s.revisionNumber > 0 || s.approvedAt != nil {
                     VStack(alignment: .leading, spacing: 6) {

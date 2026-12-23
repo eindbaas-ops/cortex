@@ -11,6 +11,7 @@ import PackageDescription
 //   CortexPublish  – approval gate, versioned publication payload, n8n webhook client, Keychain.
 //   CortexCanvas   – relationship graph, progressive exploration, force layout and canvas layouts
 //                    (presentation state, stored apart from research content).
+//   CortexNews     – feeds, the news stream (its own database file), article text, background refresh.
 //   CortexServer   – authenticated HTTP API over the same store, and the web Composer (PWA) it serves.
 //   CortexApp      – native SwiftUI macOS interface; hosts the server for the web Composer.
 //   cortex         – command-line interface: the integration surface for scripts and AI agents.
@@ -33,15 +34,16 @@ let package = Package(
         .target(name: "CortexWriting", dependencies: ["CortexDomain", "CortexStore"]),
         .target(name: "CortexPublish", dependencies: ["CortexDomain", "CortexStore", "CortexWriting"]),
         .target(name: "CortexCanvas", dependencies: ["CortexDomain", "CortexStore"]),
-        .target(name: "CortexServer", dependencies: ["CortexDomain", "CortexStore", "CortexWriting", "CortexPublish"]),
+        .target(name: "CortexNews", dependencies: ["CortexDomain", "CortexStore"]),
+        .target(name: "CortexServer", dependencies: ["CortexDomain", "CortexStore", "CortexWriting", "CortexPublish", "CortexNews"]),
         .executableTarget(name: "CortexApp",
                           dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown", "CortexWriting", "CortexPublish",
-                                         "CortexCanvas", "CortexServer"]),
+                                         "CortexCanvas", "CortexNews", "CortexServer"]),
         .executableTarget(name: "cortex",
                           dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown", "CortexWriting", "CortexPublish",
                                          "CortexServer"]),
         .executableTarget(name: "CortexSelfTest",
                           dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown", "CortexWriting", "CortexPublish",
-                                         "CortexCanvas", "CortexServer"]),
+                                         "CortexCanvas", "CortexNews", "CortexServer"]),
     ]
 )

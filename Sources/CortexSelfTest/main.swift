@@ -4,6 +4,7 @@ import CortexCanvas
 import CortexServer
 import CortexDomain
 import CortexMarkdown
+import CortexNews
 import CortexPublish
 import CortexStore
 import CortexWriting
@@ -1127,6 +1128,150 @@ test("writes through another connection are noticed (the app refreshes after Com
     check(app.externalChangeToken() == before, "own writes do not count as external")
     _ = try composer.save(Record(kind: .note, title: "From Composer"))
     check(app.externalChangeToken() != before, "another connection's write changes the token")
+}
+
+test("news: RSS, Atom, news pages and the model list become items; markup never survives") {
+    let base = URL(string: "https://example.org/feed")!
+    let rss = """
+
+    <?xml version="1.0"?><rss xmlns:media="http://search.yahoo.com/mrss/" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Site</title>
+    <item><title>One &amp;amp; two</title><link>/a?utm_source=rss</link><pubDate>Wed, 23 Dec 2026 10:00:00 +0100</pubDate>
+    <description><![CDATA[<p>Text <script>alert(1)</script><img src="https://example.org/i.png"> here</p>]]></description></item>
+    <item><title>No link</title></item><item><title>Bad</title><link>javascript:alert(1)</link></item></channel></rss>
+    """
+    let f = try FeedReader.parse(Data(rss.utf8), kind: .feed, url: base)
+    check(f.title == "Site" && f.items.count == 1, "unusable links left out: \(f.items.map(\.url))")
+    check(f.items[0].title == "One & two" && f.items[0].summary == "Text here", "plain text: \(f.items[0])")
+    check(f.items[0].url == "https://example.org/a?utm_source=rss" && f.items[0].image == "https://example.org/i.png", "addresses resolved")
+    check(f.items[0].published == ISO8601DateFormatter().date(from: "2026-12-23T09:00:00Z"), "date")
+
+    let atom = """
+    <feed xmlns="http://www.w3.org/2005/Atom"><title>A</title><author><name>Feed owner</name></author>
+    <entry><title type="html">T</title><link rel="self" href="/no"/><link href="https://example.org/b"/><updated>2026-12-23T09:00:00Z</updated>
+    <author><name>Ada</name><uri>https://example.org/ada</uri></author>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">Nested <b>markup</b></div></content></entry></feed>
+    """
+    let a = try FeedReader.parse(Data(atom.utf8), kind: .feed, url: base).items[0]
+    check(a.url == "https://example.org/b" && a.author == "Ada" && a.summary == "Nested markup", "atom: \(a)")
+
+    let page = """
+    <article><h2>News</h2><time>Dec 21, 2026</time><a href="/cat">Cat</a><a href="/x"><h3>A real headline here</h3><p>Lead text</p></a></article>
+    """
+    let p = try FeedReader.parse(Data(page.utf8), kind: .page, url: base).items[0]
+    check(p.title == "A real headline here" && p.url == "https://example.org/x" && p.published != nil, "page card: \(p)")
+
+    let models = #"{"data":[{"id":"o/m:free","canonical_slug":"o/m-1","name":"O: M (free)","created":1797888342},{"id":"o/m","canonical_slug":"o/m-1","name":"O: M","created":1797888342,"context_length":200000,"pricing":{"prompt":"0.000002","completion":"0.00001","overrides":[]}},{"id":"~o/latest","name":"Latest","created":1797888342}]}"#
+    let m = try FeedReader.parse(Data(models.utf8), kind: .models, url: base).items
+    check(m.count == 1 && m[0].title == "O: M" && m[0].summary.contains("$2.00 in, $10.00 out"), "one release per model: \(m)")
+    check((try? FeedReader.parse(Data("<html>nope</html>".utf8), kind: .feed, url: base)) == nil, "a web page is not a feed")
+}
+
+test("news: articles are reduced to their text") {
+    let para = String(repeating: "A sentence with enough words to count as reading. ", count: 8)
+    let html = """
+    <html><head><meta property="og:title" content="It&#x27;s here"><meta name="author" content="Ada"></head><body><nav><p>Menu menu</p></nav>
+    <article><p>Teaser</p></article><article><h2>Part</h2><p>\(para)</p><p>\(para)Again <a href="#">link</a></p><script>x()</script><ul><li><a href="/">Only a link in a menu list</a></li></ul></article></body></html>
+    """
+    let a = ReadableArticle(html: html, url: URL(string: "https://example.org/")!)
+    check(a.title == "It's here" && a.author == "Ada", "details")
+    check(a.text.hasPrefix("## Part\n\nA sentence") && !a.text.contains("Menu") && !a.text.contains("x()") && !a.text.contains("Only a link"), "text: \(a.text.prefix(80))")
+}
+
+test("news: only public web addresses are fetched") {
+    for ok in ["https://example.org/a", "http://sub.example.co.uk"] { check(NewsFetcher.isPublic(URL(string: ok)!), ok) }
+    for bad in ["http://127.0.0.1:4310/", "http://localhost/", "http://192.168.1.1/", "http://[::1]/", "http://printer.local/", "http://router/", "http://0x7f.1/",
+                "http://2130706433/", "http://127.1/", "file:///etc/passwd", "http://u:p@example.org/", "http://localhost./"] {
+        check(!NewsFetcher.isPublic(URL(string: bad)!), bad)
+    }
+}
+
+test("news: one item per page, one story across outlets, old news leaves unless kept") {
+    let news = try NewsStore(path: ":memory:")
+    let now = Date()
+    func item(_ url: String, _ title: String, _ age: Double = 0) -> ParsedItem {
+        var i = ParsedItem(); i.url = url; i.title = title; i.published = now.addingTimeInterval(-age * 86_400); return i
+    }
+    let (a, b) = (NewsStore.id(for: "https://openai.com/news/rss.xml"), NewsStore.id(for: "https://the-decoder.com/feed/"))
+    check(try news.feeds().count > 15, "starter sources")
+    check(try news.ingest([item("https://www.example.org/x/?utm_source=a", "Acme launches Falcon 4.1 model"), item("https://example.org/old", "Old", 90)], feedID: a) == 1, "old news skipped")
+    check(try news.ingest([item("http://example.org/x#top", "Same page")], feedID: b) == 0, "same page once")
+    try news.ingest([item("https://b.org/1", "Falcon 4.1 model launches at Acme"), item("https://b.org/2", "Acme launches Falcon 4.2 model"),
+                     item("https://b.org/3", "Acme launches Falcon 4.1 model", 10)], feedID: b)
+    let by = Dictionary(uniqueKeysWithValues: try news.items().map { ($0.url, $0.story) })
+    let first = by["https://www.example.org/x/?utm_source=a"]
+    check(by["https://b.org/1"] == first, "same story")
+    check(by["https://b.org/2"] != first && by["https://b.org/3"] != first, "another version or another week is other news")
+    try news.set(NewsStore.id(for: "https://b.org/1"), recordID: "kept")
+    try news.prune(now: now.addingTimeInterval(60 * 86_400))
+    check(try news.items().map(\.url) == ["https://b.org/1"], "kept items stay")
+    try news.update(feed: b, title: nil, topic: nil, enabled: false)
+    check(try news.items().isEmpty, "switched-off sources leave the stream")
+}
+
+test("channel texts use your own words, fit, and open the right window") {
+    let body = "> Someone else's words [@a2026]\n\n%% private %%\n\nMy **own** view of [this](https://x.org) and [[Note|that]] [@a2026, p. 3].\n\n## Head\n\n" + String(repeating: "More of my thinking goes here. ", count: 40)
+    let x = Channel.x.prepare(title: "T", abstract: "", body: body, publicURL: "https://site.org/p")
+    check(x == "My own view of this and that.\n\nhttps://site.org/p", "x: \(x)")
+    for c in Channel.allCases {
+        let t = c.prepare(title: "T", abstract: String(repeating: "A long abstract sentence. ", count: 200), body: body, publicURL: "https://site.org/p")
+        check(c.limit.map { t.count <= $0 } ?? true, "\(c.title) fits: \(t.count)")
+        check(!t.contains("private") && !t.contains("[@"), "\(c.title) holds nothing private")
+    }
+    check(Channel.x.composeURL("a & b?\né")?.absoluteString == "https://x.com/intent/post?text=a%20%26%20b%3F%0A%C3%A9", "encoded: \(Channel.x.composeURL("a & b?\né")?.absoluteString ?? "")")
+}
+
+test("news hub API: bookmark, write on it, map; nothing can be published") {
+    let store = try RecordStore.inMemory()
+    let api = ComposerAPI(store: store, config: .init(port: 4310))
+    let auth = APIAuth(store: store)
+    let token = try auth.pair(code: try auth.pairingCode(), name: "t")!
+    func call(_ method: String, _ path: String, _ body: [String: Any]? = nil, signedIn: Bool = true) -> (Int, Any?) {
+        var h = ["Host": "127.0.0.1:4310"]
+        if signedIn { h["Authorization"] = "Bearer " + token }
+        if body != nil { h["Content-Type"] = "application/json" }
+        let r = api.handle(HTTPRequest(method: method, path: "/api/v1/" + path, headers: h, body: body.flatMap { try? JSONSerialization.data(withJSONObject: $0) } ?? Data()))
+        return (r.status, r.jsonObject)
+    }
+    let news = try api.newsStore()
+    var i = ParsedItem()
+    i.url = "https://news.example.org/story?utm_medium=x"; i.title = "Regulators question model audits"; i.published = Date()
+    i.summary = "Regulators in three countries asked how audits of AI models are carried out, and by whom."
+    try news.ingest([i], feedID: NewsStore.id(for: "https://the-decoder.com/feed/"))
+    let id = NewsStore.id(for: i.url)
+
+    check(call("GET", "news", signedIn: false).0 == 401, "needs a paired browser")
+    check(((call("GET", "news").1 as? [String: Any])?["items"] as? [Any])?.count == 1, "stream")
+    check(call("POST", "news/refresh", [:]).0 == 503, "this server is offline")
+    let rec = (call("POST", "news/items/\(id)/keep", [:]).1 as? [String: Any])?["recordID"] as? String ?? ""
+    check(try store.record(rec)?.kind == .weblink, "bookmark is a Link")
+    check((call("POST", "news/items/\(id)/keep", [:]).1 as? [String: Any])?["recordID"] as? String == rec, "kept once")
+
+    let d = call("POST", "news/items/\(id)/draft", [:]).1 as? [String: Any]
+    let source = try store.record(rec)!, m = try store.record(d?["manuscript"] as? String ?? "")
+    check(d?["source"] as? String == rec && source.kind == .source && !source.verified, "the bookmark became an unverified source")
+    check(m?.status == Workflow.draft && m?.body.contains("[@\(source.fields["citekey"] ?? "?")]") == true, "draft quotes and cites it: \(m?.body ?? "")")
+    check(try store.connections(of: rec).contains { $0.other.id == m?.id && $0.link.relation == .cites }, "linked")
+    check((call("POST", "news/items/\(id)/draft", [:]).1 as? [String: Any])?["manuscript"] as? String == m?.id, "asking again reopens it")
+    check(call("POST", "news/items/\(id)/unkeep", [:]).0 == 422, "a cited source is not put away from here")
+
+    // A page saved elsewhere (the clipper) is found by its address and keeps its details.
+    let clip = try store.save(Record(kind: .source, title: "Clipped", body: "> My quotation", fields: ["url": "http://www.example.net/p/", "citekey": "mine2026", "authors": "Doe, J."]))
+    let pasted = (call("POST", "news/draft", ["recordID": clip.id]).1 as? [String: Any])?["source"] as? String
+    let after = try store.record(clip.id)!
+    check(pasted == clip.id && after.body == clip.body && after.fields["citekey"] == "mine2026" && after.fields["authors"] == "Doe, J.", "clip untouched")
+
+    check(((call("GET", "news/saved").1 as? [[String: Any]])?.first { $0["id"] as? String == rec }?["usedIn"] as? [Any])?.count == 1, "saved shows where it is used")
+    check(((call("GET", "news/map").1 as? [String: Any])?["edges"] as? [Any])?.count == 2, "map")
+    let texts = call("PUT", "news/channels/\(m!.id)/x", ["text": "Hi"]).1 as? [[String: Any]] ?? []
+    check(texts.first { $0["id"] as? String == "x" }?["text"] as? String == "Hi" && texts.count == Channel.allCases.count, "channel text kept")
+    check(call("PUT", "news/channels/\(m!.id)/fax", ["text": "Hi"]).0 == 400, "unknown channel")
+    let sv = try store.record(rec)!.version
+    check(call("POST", "records/\(rec)/verify", ["version": sv - 1]).0 == 409, "checking an outdated source is refused")
+    check(call("POST", "records/\(rec)/verify", ["version": sv]).0 == 200, "source checked")
+    check(try store.record(rec)!.verified, "source is verified")
+    check(call("POST", "records/\(m!.id)/verify", ["version": m!.version]).0 == 400, "only sources")
+    check(call("POST", "news/channels/\(m!.id)/x/publish", [:]).0 == 404 && call("POST", "news/publish", [:]).0 == 404, "no posting route")
+    check(call("POST", "news/feeds", ["url": "http://localhost:4310"]).0 == 400, "no feeds from this Mac")
 }
 
 print("\n\(passed) checks passed, \(failures) failed")

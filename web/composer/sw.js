@@ -1,7 +1,7 @@
 // CORTEX Composer service worker: keeps the app shell available offline.
 // API requests always go to the network; drafts live in IndexedDB until the server has them.
-const SHELL = "composer-shell-v3";
-const FILES = ["./", "index.html", "app.css", "app.js", "manifest.webmanifest", "icon.svg"];
+const SHELL = "composer-shell-v5";
+const FILES = ["./", "index.html", "app.css", "app.js", "hub.html", "hub.css", "hub.js", "manifest.webmanifest", "icon.svg"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));

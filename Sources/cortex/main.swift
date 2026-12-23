@@ -56,7 +56,7 @@ Output
   receipts <manuscript-id>                 Convergency receipts that confirmed each published revision
 Web Composer (authenticated local API; see docs/API.md)
   serve [--port 4310] [--allow-host host:port]   Run the API and the web Composer on 127.0.0.1
-  composer link [--mode m] [--text t] [--open id] [--article id]   A Composer URL with a one-time pairing code
+  composer link [--view hub] [--mode m] [--text t] [--open id] [--article id]   A Composer URL with a one-time pairing code
   composer sessions | composer revoke <id|all>     Paired browsers
 
 Convergency (the public site; n8n carries payloads, Convergency confirms them)
@@ -576,7 +576,7 @@ do {
         case "link":
             requireHuman("composer link")
             var ctx: [(String, String)] = []
-            for k in ["mode", "text", "title", "url", "open", "article", "file"] { if let v = opt(k) { ctx.append((k, v)) } }
+            for k in ["view", "mode", "text", "title", "url", "open", "article", "file"] { if let v = opt(k) { ctx.append((k, v)) } }
             print(try ComposerLinks.url(store: store, context: ctx).absoluteString)
         case "sessions":
             let list = APIAuth(store: store).sessions()

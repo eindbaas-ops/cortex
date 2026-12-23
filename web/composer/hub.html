@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#873821">
+  <title>Hub · CORTEX</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="hub.css">
+  <script src="hub.js" defer></script>
+</head>
+<body class="hub">
+  <header class="hub-bar">
+    <nav id="views" class="modes" aria-label="Hub"></nav>
+    <form id="add" class="add"><input id="add-url" type="text" inputmode="url" placeholder="Paste a link to keep or write on" aria-label="Paste a link" autocomplete="off"></form>
+    <span class="spacer"></span>
+    <a class="button" href="./">Composer</a>
+  </header>
+  <div id="note" class="banner" role="status" hidden></div>
+  <main id="view" class="view"></main>
+  <aside id="reader" class="reader" aria-label="Article" hidden></aside>
+  <div id="pairing" class="pairing" hidden>
+    <h1>Hub</h1>
+    <p>This browser is not paired with CORTEX yet.</p>
+    <p class="muted">Open the hub from CORTEX (Radars ▸ Open News Hub), or run <code>cortex composer link --view hub</code> and open the link it prints.</p>
+  </div>
+</body>
+</html>

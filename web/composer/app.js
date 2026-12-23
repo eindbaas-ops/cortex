@@ -610,14 +610,58 @@ async function decide(p, what) {
   } catch (e) { note(e.message, true); }
 }
 
+// ---------- the cited article beside a long-form draft ----------
+const citedSources = () => (doc.mode === "longform" && detail ? detail.connections : [])
+  .filter((c) => c.outgoing && c.relation === "cites" && c.other.kind === "source" && c.other.excerpt);
+/** The Article tab exists while the draft cites a source that has text. */
+function updateArticleTab() {
+  const any = citedSources().length > 0;
+  $("#article-tab").hidden = !any;
+  if (!any && tab === "article") setTab("related");
+}
+async function articleView() {
+  const out = [h("div", { class: "hint" }, "Click a passage to quote it in your text, with its citation.")];
+  for (const c of citedSources()) {
+    const s = (await API.get("records/" + c.other.id)).record, key = s.fields.citekey;
+    const url = /^https?:\/\//i.test(s.fields.url || "") ? s.fields.url : null;
+    out.push(h("div", { class: "article-text" }, h("h3", {}, s.title),
+      h("div", { class: "hint" }, [s.fields.container, s.fields.authors].filter(Boolean).join(" · "), " ", url ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, "Original") : null),
+      c.other.verified ? h("div", { class: "hint ok" }, "Checked against the original") : h("div", { class: "check" },
+        h("span", { class: "hint" }, "Compare the title, author and date with the original. A piece can only be approved once its sources are checked."),
+        h("button", { onclick: () => markChecked(s) }, "I checked this source")),
+      ...s.body.split(/\n\s*\n/).filter((p) => p.trim()).map((p) => /^#+ /.test(p) ? h("h4", {}, p.replace(/^#+ /, ""))
+        : h("button", { class: "para", onclick: () => insertQuote(p.replace(/^(> ?|- )/gm, "").replace(/\s+/g, " ").trim(), key) }, p.replace(/^(> ?|- )/gm, "")))));
+  }
+  return out;
+}
+async function markChecked(s) {
+  try {
+    await API.post(`records/${s.id}/verify`, { version: s.version });
+    detail = await API.get("records/" + doc.recordID);
+    refreshPanel(); refreshStatus();
+  } catch (e) { note(e.status === 409 ? "The source changed since you opened it. Look at it again." : e.message, true); if (e.status === 409) refreshPanel(); }
+}
+/** Puts a quoted, cited passage on its own lines at the cursor. */
+function insertQuote(text, key) {
+  const t = $("#editor textarea.manuscript");
+  if (!t) return;
+  const at = t.selectionEnd ?? t.value.length, before = t.value.slice(0, at), after = t.value.slice(at);
+  const lead = !before || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+  t.setRangeText(`${lead}> ${text}${key ? ` [@${key}]` : ""}${after.startsWith("\n\n") ? "" : "\n\n"}`, at, at, "end");
+  t.dispatchEvent(new Event("input"));
+  t.focus();
+}
+
 let panelToken = 0;
 async function refreshPanel(quiet) {
+  updateArticleTab();
   if (quiet && tab !== "links") return;
   const my = ++panelToken;
   const body = $("#tab-body");
   const put = (...kids) => { if (my === panelToken) body.replaceChildren(...kids); };
   try {
-    if (tab === "related") put(...(await relatedView()));
+    if (tab === "article") put(...(await articleView()));
+    else if (tab === "related") put(...(await relatedView()));
     else if (tab === "cite") put(...citeView());
     else if (tab === "links") put(...linksView());
     else put(...(await canvasView()));
@@ -803,7 +847,7 @@ async function openRecord(id, fallbackToNew) {
     const d = await API.get("records/" + id);
     await load(docFromRecord(d.record, d.connections));
     detail = d;
-    refreshPanel();
+    if (citedSources().length) setTab("article"); else refreshPanel();
   } catch (e) {
     if (fallbackToNew) { localStorage.removeItem("cortex.last"); return startNew("quick"); }
     note(e.message, true);
@@ -872,6 +916,9 @@ async function start() {
 
 /** Opens what a link asks for (#open, #article, #mode…); false when it asks for nothing. */
 async function handleLink(params) {
+  if (params.get("view") === "hub") { const to = params.get("tab"), piece = params.get("piece");
+    location.replace("hub.html" + (to ? "#" + encodeURIComponent(to) + (piece ? "&piece=" + encodeURIComponent(piece) : "") : ""));
+    return true;  }
   if (params.get("article")) {
     try {
       const a = await API.get("articles/" + encodeURIComponent(params.get("article")));
