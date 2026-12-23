@@ -61,5 +61,7 @@ retrieval, held-out evaluation, guided practice with a transfer scenario) and a 
 PostgreSQL, process flows, architecture, ontologies, traceability, n8n and agent workflows, API contracts) with
 an agent API for approved models. Operator guide and first practice session: [docs/PHASE2.md](docs/PHASE2.md).
 
+**Real material** (your own repositories, folders, CORTEX writing, real test runs, Claude through MCP): [docs/REAL.md](docs/REAL.md).
+
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md),
 [docs/VERIFICATION.md](docs/VERIFICATION.md) and [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
