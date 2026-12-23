@@ -20,6 +20,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Machine settings (ports, CORTEX_DB, EXPLORER_FOLDER_ROOTS, EXPLORER_DESK_URL) live in explorer/local.env,
+# git-ignored, so every command uses the same ports without prefixes. Variables already set win.
+if [[ -f "$ROOT/local.env" ]]; then
+  while IFS='=' read -r k v; do
+    [[ "$k" =~ ^[A-Z_][A-Z0-9_]*$ ]] || continue
+    [[ -n "${!k:-}" ]] || export "$k=$v"
+  done < "$ROOT/local.env"
+fi
 DATA="$ROOT/.data"
 PGDATA="$DATA/pg"
 PGPORT="${EXPLORER_PG_PORT:-54329}"
