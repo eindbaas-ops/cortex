@@ -81,8 +81,9 @@ Each type below was implemented and then tested by round-trip, perspectives and 
 - Agents get the **approved** revision only, in format `explorer.model/v1` (`schemas/model.v1.schema.json`).
   When a model changed after approval, agents still get the approved revision, and the catalogue says
   "changed since approval".
-- Not implemented: draw.io, PlantUML, BPMN XML, YAML OpenAPI, and rendering through Mermaid.js. Diagrams use
-  the app's own deterministic layered layout.
+- Mermaid perspectives are drawn by the bundled Mermaid library, with the text one click away. The **diagram**
+  perspective keeps the app's own deterministic layered layout.
+- Not implemented: draw.io, PlantUML, BPMN XML and YAML OpenAPI.
 
 ## Fixtures, simulations and what is unverified
 

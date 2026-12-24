@@ -48,6 +48,11 @@ Ports: `EXPLORER_PORT` (default 8765), `EXPLORER_PG_PORT` (default 54329). For U
 - **Map**: `N` add, drag between handles to connect (only permitted relationships are offered), `F` fit,
   `.` focus on neighbours, expand by relationship type, **Tidy unplaced** (never moves a node you placed),
   `⌘Z` undo, **Save view**. Click an edge to see its direction, meaning, evidence and status.
+- **Map as Mermaid**: the **Canvas / Mermaid** switch above the map draws the same objects with Mermaid's automatic
+  layout. Filters, focus and selection carry over; click a node or a line to open it in the inspector. Choose the
+  direction or one relationship type, read the Mermaid text, or download `.mmd` or SVG. Dashed lines are inferred,
+  and a concept hierarchy is drawn from broad to narrow. `?visual=mermaid` in a link opens it. Drawing happens in
+  the browser with the bundled library; nothing is sent anywhere.
 - **Inspector**: definition fields, acceptance criteria, links, sources, evidence, baselines, history with
   field diffs, and **What would a change here affect?** `⌘S` saves. Edit conflicts show both options.
 - **Review › Approvals**: readiness checks, approve with a reason, export Markdown/JSON, diff against the

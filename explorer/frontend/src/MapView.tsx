@@ -6,7 +6,9 @@ import {
 import "@xyflow/react/dist/style.css";
 import { api, type Obj } from "./api";
 import { useProject } from "./Project";
-import { FAMILY_GLYPH, isTyping, Kbd, useApp, Empty } from "./util";
+import { mapToMermaid } from "./mermaid";
+import { MermaidDiagram } from "./MermaidDiagram";
+import { FAMILY_GLYPH, href, isTyping, Kbd, navigate, useApp, Empty } from "./util";
 
 const COLUMN: Record<string, number> = {
   objective: 0, stakeholder: 0, process: 0, question: 0, feature: 1, decision: 1, story: 2, requirement: 3,
@@ -54,6 +56,18 @@ function MapInner({ savedViews, onViewsChange }: { savedViews: any[]; onViewsCha
   const [zoom, setZoom] = useState(1);
   const viewportSaved = useRef<any>();
   const initialised = useRef(false);
+  // Two visuals of the same map. The choice is remembered in this browser; ?visual=mermaid in a link wins.
+  const [visual, setVisual] = useState<"canvas" | "mermaid">(() =>
+    (P.params.get("visual") || localStorage.getItem("explorer.mapVisual")) === "mermaid" ? "mermaid" : "canvas");
+  const isMermaid = visual === "mermaid";
+  const chooseVisual = (v: "canvas" | "mermaid") => {
+    setVisual(v);
+    localStorage.setItem("explorer.mapVisual", v);
+    navigate(href(P.project.id, "map", { ...Object.fromEntries(P.params), visual: v === "mermaid" ? v : null }), true);
+  };
+  const [direction, setDirection] = useState<"LR" | "TB">("LR");
+  const [relation, setRelation] = useState("");
+  const [labels, setLabels] = useState<boolean | null>(null); // null = shown while the map is small
 
   // apply a saved view from the URL (?saved=<id>)
   const savedId = P.params.get("saved");
@@ -93,6 +107,19 @@ function MapInner({ savedViews, onViewsChange }: { savedViews: any[]; onViewsCha
     return objs;
   }, [P.objects, P.links, types, focus]);
 
+  const mermaid = useMemo(() => {
+    if (!isMermaid) return null;
+    const ids = new Set(visible.map((o) => o.id));
+    const links = P.links.filter((l) => ids.has(l.source_id) && ids.has(l.target_id) && (!relation || l.type_key === relation));
+    const showLabels = labels ?? links.length <= 25;
+    return { showLabels, ...mapToMermaid(visible, links, { direction, labels: showLabels, typeOf, linkTypes: registry.link_types }) };
+  }, [isMermaid, visible, P.links, relation, labels, direction, typeOf, registry]);
+  const mermaidSel = useMemo(() => {
+    if (!mermaid || !P.sel) return null;
+    const m = P.sel.kind === "object" ? mermaid.objectOf : mermaid.linkOf;
+    return Object.keys(m).find((k) => m[k] === P.sel!.id) || null;
+  }, [mermaid, P.sel]);
+
   // node list with positions; unplaced nodes get an automatic slot without moving placed ones
   useEffect(() => {
     const placed = new Set<string>();
@@ -128,6 +155,7 @@ function MapInner({ savedViews, onViewsChange }: { savedViews: any[]; onViewsCha
 
   // restore viewport once
   useEffect(() => {
+    if (isMermaid) { initialised.current = false; return; } // the canvas restores its viewport when it comes back
     if (initialised.current || !nodes.length) return;
     initialised.current = true;
     api.get<any>(`/api/projects/${P.project.id}/state`).then((st) => {
@@ -141,7 +169,7 @@ function MapInner({ savedViews, onViewsChange }: { savedViews: any[]; onViewsCha
       if (f && nodes.length > 15) { rf.setCenter(f.position.x + 400, f.position.y + 120, { zoom: 0.8 }); setZoom(0.8); }
       else rf.fitView({ padding: 0.12, maxZoom: 1 });
     }).catch(() => rf.fitView({ padding: 0.12, maxZoom: 1 }));
-  }, [nodes, rf, P.project.id, P.sel]);
+  }, [nodes, rf, P.project.id, P.sel, isMermaid]);
 
   // follow selection made elsewhere (inspector, palette, grid): bring it into view
   const lastCentered = useRef<string | null>(null);
@@ -224,13 +252,13 @@ function MapInner({ savedViews, onViewsChange }: { savedViews: any[]; onViewsCha
   useEffect(() => {
     const f = (e: KeyboardEvent) => {
       if (isTyping(e) || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "f") rf.fitView({ padding: 0.12, duration: 300 });
+      if (e.key === "f" && !isMermaid) rf.fitView({ padding: 0.12, duration: 300 });
       if (e.key === "n") { e.preventDefault(); setAdding({ type: "requirement", title: "" }); }
       if (e.key === "." && P.sel?.kind === "object") setFocus(focus ? null : { id: P.sel.id, depth: 1, via: null });
     };
     window.addEventListener("keydown", f);
     return () => window.removeEventListener("keydown", f);
-  }, [rf, P.sel, focus]);
+  }, [rf, P.sel, focus, isMermaid]);
 
   const selObj = P.sel?.kind === "object" ? P.byId.get(P.sel.id) : undefined;
   const linkTypesHere = useMemo(() => [...new Set(P.links.map((l) => l.type_key))], [P.links]);
@@ -239,6 +267,10 @@ function MapInner({ savedViews, onViewsChange }: { savedViews: any[]; onViewsCha
   return (
     <div className="mapview">
       <div className="toolbar" role="toolbar" aria-label="Map tools">
+        <div className="tb-group" role="group" aria-label="Visual">
+          <button className={`btn btn-sm ${isMermaid ? "" : "on"}`} aria-pressed={!isMermaid} onClick={() => chooseVisual("canvas")}>Canvas</button>
+          <button className={`btn btn-sm ${isMermaid ? "on" : ""}`} aria-pressed={isMermaid} onClick={() => chooseVisual("mermaid")} title="The same map drawn by Mermaid, with automatic layout">Mermaid</button>
+        </div>
         <div className="tb-group">
           {adding ? (
             <form className="inline-form" onSubmit={(e) => { e.preventDefault(); addObject(); }}>
@@ -253,7 +285,7 @@ function MapInner({ savedViews, onViewsChange }: { savedViews: any[]; onViewsCha
           ) : <button className="btn btn-sm" onClick={() => setAdding({ type: "requirement", title: "" })} title="Add object (N)">＋ Add <Kbd>N</Kbd></button>}
         </div>
         <div className="tb-group">
-          <button className="btn btn-sm" onClick={() => rf.fitView({ padding: 0.12, duration: 300 })} title="Fit (F)">Fit <Kbd>F</Kbd></button>
+          {!isMermaid && <button className="btn btn-sm" onClick={() => rf.fitView({ padding: 0.12, duration: 300 })} title="Fit (F)">Fit <Kbd>F</Kbd></button>}
           <button className={`btn btn-sm ${focus ? "on" : ""}`} disabled={!selObj && !focus} title="Focus on neighbours (.)"
             onClick={() => setFocus(focus ? null : selObj ? { id: selObj.id, depth: 1, via: null } : null)}>
             {focus ? `Focused on ${P.byId.get(focus.id)?.stable_id}` : "Focus"} <Kbd>.</Kbd>
@@ -269,7 +301,7 @@ function MapInner({ savedViews, onViewsChange }: { savedViews: any[]; onViewsCha
               </select>
             </>
           )}
-          <button className="btn btn-sm" onClick={autoLayout} title="Place objects without an intentional position">Tidy unplaced</button>
+          {!isMermaid && <button className="btn btn-sm" onClick={autoLayout} title="Place objects without an intentional position">Tidy unplaced</button>}
           <button className="btn btn-sm" onClick={P.undo} disabled={!P.undoLabel} title={`Undo (⌘Z)${P.undoLabel ? ": " + P.undoLabel : ""}`}>Undo <Kbd>⌘Z</Kbd></button>
         </div>
         <div className="tb-group fams" aria-label="Filter by family">
@@ -317,6 +349,22 @@ function MapInner({ savedViews, onViewsChange }: { savedViews: any[]; onViewsCha
       })()}
       {!P.objects.length ? (
         <div className="map-empty"><Empty title="This map is empty.">Add the first object with <Kbd>N</Kbd> or the ＋ Add button. Start with a feature, then a story.</Empty></div>
+      ) : mermaid && !visible.length ? (
+        <div className="map-empty"><Empty title="Nothing to draw.">Every object is hidden by the filters above.</Empty></div>
+      ) : mermaid ? (
+        <MermaidDiagram code={mermaid.code} name={`${P.project.key}-map`} selected={mermaidSel}
+          onPick={(id) => { if (id && mermaid.linkOf[id]) P.selectLink(mermaid.linkOf[id]); else P.select(id ? mermaid.objectOf[id] || null : null); }}
+          tools={<div className="tb-group">
+            <select value={direction} onChange={(e) => setDirection(e.target.value as "LR" | "TB")} aria-label="Direction">
+              <option value="LR">Left to right</option><option value="TB">Top to bottom</option>
+            </select>
+            <select value={relation} onChange={(e) => setRelation(e.target.value)} aria-label="Relationship">
+              <option value="">All relationships</option>
+              {linkTypesHere.map((k) => <option key={k} value={k}>Only “{registry.link_types.find((l) => l.key === k)?.label || k}”</option>)}
+            </select>
+            <label className="row gap small"><input type="checkbox" checked={mermaid.showLabels} onChange={(e) => setLabels(e.target.checked)} /> Relationship names</label>
+            <span className="muted small">{visible.length} objects · {mermaid.edgeCount} links · dashed = inferred</span>
+          </div>} />
       ) : (
         <ReactFlow
           nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange}

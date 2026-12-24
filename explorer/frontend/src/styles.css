@@ -471,3 +471,18 @@ tr.clickable { cursor: pointer; }
 .link-article .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .banner.ok { background: #e9f6ee; border: 1px solid #bfe3cc; padding: 8px 10px; border-radius: 8px; }
 .link-article .btn { white-space: normal; text-align: left; height: auto; }
+
+/* Mermaid drawings: the project map and Mermaid-format models */
+.mermaid-view { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.mm-scroll { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 16px; background: var(--bg); cursor: grab; user-select: none; }
+.mm-scroll:active { cursor: grabbing; }
+.mm-art { flex: none; margin: auto; --mermaid-background: var(--bg); --mermaid-lineColor: var(--muted); --mermaid-edgeLabelBackground: var(--panel); }
+.mm-art > svg { display: block; width: 100%; height: 100%; max-width: none !important; }
+.mm-art.pickable .node, .mm-art.pickable .edge, .mm-art.pickable .edgeLabel { cursor: pointer; }
+.mm-art .node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mm-art .node.mm-selected > :first-child { stroke: var(--accent); stroke-width: 3px; }
+.mm-art .edge path { vector-effect: non-scaling-stroke; }
+.mm-art .edge-pattern-dotted path:not(.marker) { stroke-dasharray: 5 4; }
+.mm-art .edge.mm-selected path { stroke: var(--accent); stroke-width: 2.5px; stroke-dasharray: none; }
+.mm-zoom { min-width: 36px; text-align: center; }
+.mm-text { flex: 1; margin: 0; overflow: auto; }

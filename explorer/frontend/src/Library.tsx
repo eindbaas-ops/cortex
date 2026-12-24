@@ -4,6 +4,7 @@ import { ReactFlow, ReactFlowProvider, Background, Controls, Handle, Position, M
 import "@xyflow/react/dist/style.css";
 import { api, ApiError } from "./api";
 import { useProject } from "./Project";
+import { MermaidDiagram } from "./MermaidDiagram";
 import { ago, download, Empty, ErrorBox, href, Id, Loading, navigate, useApp, useAsync } from "./util";
 
 type St = { nodes: { id: string; kind: string; label: string; attrs: any; group?: string }[]; edges: { id: string; source: string; target: string; kind: string; label: string; attrs: any }[]; groups: { id: string; label: string }[] };
@@ -145,6 +146,7 @@ function Perspective({ m, pv, onLayout }: { m: any; pv: string; onLayout: (posit
       </table>
     </div>
   );
+  if (data.format === "mermaid") return <div className="persp-text"><MermaidDiagram code={data.text} name={m.stable_id} /></div>;
   return (
     <div className="persp-text">
       <div className="toolbar"><span className="muted small">{data.format} · generated from the structure{["original"].includes(pv) ? " (original file)" : ""}</span><span className="grow" />
