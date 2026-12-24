@@ -423,6 +423,9 @@ public final class ComposerAPI {
 
     // MARK: Static files
 
+    /// Where the Ontology Explorer runs. Also in web/composer/hub.js.
+    static let explorerURL = "http://127.0.0.1:8790"
+
     private func staticFile(_ rel: String) -> HTTPResponse {
         guard let root = config.webRoot?.standardizedFileURL else { return .error(404, "The web Composer is not installed") }
         let name = rel.isEmpty ? "index.html" : rel
@@ -432,7 +435,10 @@ public final class ComposerAPI {
                      "svg": "image/svg+xml", "png": "image/png", "webmanifest": "application/manifest+json", "json": "application/json"]
         var h = ["Content-Type": types[url.pathExtension] ?? "application/octet-stream", "Cache-Control": "no-cache"]
         if url.pathExtension == "html" {
-            h["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+            // The hub shows the Ontology Explorer, a separate app on this Mac, in its sidebar.
+            let explorer = name == "hub.html" ? " \(Self.explorerURL)" : ""
+            h["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'\(explorer); "
+                + (explorer.isEmpty ? "" : "frame-src\(explorer); ")
                 + "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         }
         return HTTPResponse(status: 200, headers: h, body: data)

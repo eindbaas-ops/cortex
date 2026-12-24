@@ -100,6 +100,8 @@ size limit. Pages are reduced to plain text; pictures are recognised by their by
 | `POST news/items/:id/fetch` | Fetch the article |
 | `GET news/items/:id/image` | Its picture; 202 while it is being fetched |
 | `POST news/items/:id/keep` \| `unkeep` | Bookmark (a Link record), or archive the bookmark |
+| `GET news/items/:id/links`, `POST news/items/:id/links` `{to, relation}` | What the article is connected to; connect it to any record (default relation `related`). The article is bookmarked first when it was not kept yet |
+| `POST news/items/:id/links/remove` `{link}` | Remove a connection made from the article |
 | `POST news/items/:id/draft` `{new}` | Turns the page into an unverified source and returns a Draft manuscript that cites it: the one already begun, unless `new` |
 | `GET news/saved`, `POST news/saved/:record/archive` | Sources, links and quotations; put a bookmark away |
 | `POST news/draft` `{recordID, new}` | The same draft, from a saved record |

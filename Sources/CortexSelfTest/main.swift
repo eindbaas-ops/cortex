@@ -1270,6 +1270,28 @@ test("news hub API: bookmark, write on it, map; nothing can be published") {
     let used = (call("POST", "news/items/\(later)/draft", [:]).1 as? [String: Any])?["source"] as? String
     check(used == clipped.id, "one source per page")
 
+    // Mapping an article to something that is already there.
+    var k = ParsedItem()
+    k.url = "https://mapped.example.org/a"; k.title = "To be mapped"; k.published = Date()
+    try news.ingest([k], feedID: NewsStore.id(for: "https://the-decoder.com/feed/"))
+    let mid = NewsStore.id(for: k.url), theory = try store.save(Record(kind: .theory, title: "Agency"))
+    func mapLinks(_ x: Any?) -> [[String: Any]] { (x as? [String: Any])?["links"] as? [[String: Any]] ?? [] }
+    check(mapLinks(call("GET", "news/items/\(mid)/links").1).isEmpty, "not mapped yet")
+    check(call("POST", "news/items/\(mid)/links", ["to": "nope"]).0 == 404, "unknown node")
+    check(try news.item(mid)?.recordID == nil, "a refused connection keeps nothing")
+    check(call("POST", "news/items/\(mid)/links", ["to": theory.id, "relation": "fax"]).0 == 400, "unknown relation")
+    let made = call("POST", "news/items/\(mid)/links", ["to": theory.id, "relation": "supports"])
+    _ = call("POST", "news/items/\(mid)/links", ["to": theory.id, "relation": "supports"])
+    let kept = try news.item(mid)?.recordID ?? ""
+    let toTheory = try store.connections(of: theory.id)
+    check(made.0 == 201 && toTheory.filter { $0.other.id == kept && $0.link.relation == .supports && !$0.outgoing }.count == 1, "article mapped once")
+    check(((call("GET", "news").1 as? [String: Any])?["mapped"] as? [String: Int])?[mid] == 1, "the stream says it is mapped")
+    check(call("POST", "news/items/\(mid)/links", ["to": kept]).0 == 400, "not to itself")
+    check(call("POST", "news/items/\(mid)/unkeep", [:]).0 == 422 && call("POST", "news/saved/\(kept)/archive", [:]).0 == 422, "a mapped bookmark is not put away silently")
+    check(call("POST", "news/items/\(id)/links/remove", ["link": try store.connections(of: rec).first { !$0.outgoing }!.link.id]).0 == 404, "a citation is not removed from here")
+    check(mapLinks(call("POST", "news/items/\(mid)/links/remove", ["link": mapLinks(made.1).first?["link"] ?? ""]).1).isEmpty, "unmapped")
+    check(call("POST", "news/items/\(mid)/unkeep", [:]).0 == 200, "then it can be put away")
+
     check(((call("GET", "news/saved").1 as? [[String: Any]])?.first { $0["id"] as? String == rec }?["usedIn"] as? [Any])?.count == 1, "saved shows where it is used")
     check(((call("GET", "news/map").1 as? [String: Any])?["edges"] as? [Any])?.count == 3, "map")
     let texts = call("PUT", "news/channels/\(m!.id)/x", ["text": "Hi"]).1 as? [[String: Any]] ?? []

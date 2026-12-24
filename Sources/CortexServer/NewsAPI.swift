@@ -27,6 +27,13 @@ extension ComposerAPI {
         var refreshing: Bool
         var refreshedAt: Date?
         var failing: Int
+        /// Items connected to something else on the map: how many connections each has.
+        var mapped: [String: Int]
+    }
+    struct LinksOut: Encodable {
+        struct Node: Encodable { var link: String, id: RecordID, title: String, kindTitle: String, label: String, removable: Bool }
+        var recordID: RecordID?
+        var links: [Node]
     }
     struct ItemOut: Encodable { var item: NewsItem; var article: NewsText }
     struct SavedOut: Encodable {
@@ -51,6 +58,8 @@ extension ComposerAPI {
     private struct ReadIn: Decodable { var ids: [String] }
     private struct FeedIn: Decodable { var title: String?; var topic: String?; var enabled: Bool? }
     private struct WatchIn: Decodable { var name: String; var words: String }
+    private struct MapIn: Decodable { var to: RecordID; var relation: String? }
+    private struct UnlinkIn: Decodable { var link: String }
     private struct ChannelIn: Decodable { var text: String }
     private struct DraftIn: Decodable { var recordID: RecordID?; var new: Bool? }
 
@@ -73,10 +82,11 @@ extension ComposerAPI {
         }
         switch (r.method, p.count, p.first ?? "") {
         case ("GET", 0, _):
-            let state = try news.refreshState()
-            return .json(NewsOut(items: try news.items(), watches: try news.watches().map { .init(id: $0.id, name: $0.name, words: $0.words) },
+            let state = try news.refreshState(), items = try news.items()
+            return .json(NewsOut(items: items, watches: try news.watches().map { .init(id: $0.id, name: $0.name, words: $0.words) },
                                  refreshing: state.running, refreshedAt: state.last,
-                                 failing: try news.feeds().filter { $0.enabled && !$0.lastError.isEmpty }.count))
+                                 failing: try news.feeds().filter { $0.enabled && !$0.lastError.isEmpty }.count,
+                                 mapped: try mapped(items)))
         case ("POST", 1, "refresh"):
             try online().refresh()
             return .json(["started": "true"], status: 202)
@@ -112,10 +122,29 @@ extension ComposerAPI {
             let i = try item(p[1])
             if let rec = try page(at: i.url, linked: i.recordID) {
                 guard rec.kind == .weblink else { throw APIError(status: 422, message: "This page is a source in your library, so it stays.") }
+                try checkUnmapped(rec)
                 try archive(rec)
             }
             try news.set(i.id, recordID: nil)
             return .json(["ok": "true"])
+        // Connecting an article to something already on the map. The article is kept first, so it has a place there.
+        case ("GET", 3, "items") where p[2] == "links":
+            let i = try item(p[1])
+            return .json(try links(of: try page(at: i.url, linked: i.recordID)))
+        case ("POST", 3, "items") where p[2] == "links":
+            let i = try item(p[1]), body = try decode(MapIn.self, r)
+            guard let relation = Relation(rawValue: body.relation ?? Relation.related.rawValue) else { throw Self.bad("Unknown relation") }
+            guard let node = try store.record(body.to), node.status != "Archived" else { throw Self.notFound("That is no longer on the map") }
+            guard try page(at: i.url, linked: i.recordID)?.id != node.id else { throw Self.bad("That is this article itself") }
+            let rec = try keep(i, news)
+            _ = try store.link(rec.id, to: node.id, as: relation, origin: "composer")
+            return .json(try links(of: rec), status: 201)
+        case ("POST", 4, "items") where p[2] == "links" && p[3] == "remove":
+            let i = try item(p[1]), id = try decode(UnlinkIn.self, r).link
+            // Only connections made from the article: one that comes from a piece of writing is its citation.
+            guard let rec = try page(at: i.url, linked: i.recordID), let l = try store.link(id: id), l.fromID == rec.id else { throw Self.notFound("That connection is not there") }
+            try store.unlink(id)
+            return .json(try links(of: rec))
         case ("POST", 3, "items") where p[2] == "draft":
             let i = try item(p[1])
             let source = try source(from: i, news)
@@ -125,6 +154,7 @@ extension ComposerAPI {
         case ("GET", 1, "saved"): return .json(try saved(news))
         case ("POST", 3, "saved") where p[2] == "archive":
             guard let rec = try store.record(p[1]), rec.kind == .weblink else { throw Self.bad("Only bookmarks can be put away here") }
+            try checkUnmapped(rec)
             try archive(rec)
             let i = NewsStore.id(for: rec.fields["url"] ?? "")
             if try news.item(i)?.recordID == rec.id { try news.set(i, recordID: nil) }
@@ -223,6 +253,29 @@ extension ComposerAPI {
         }
         try news.set(i.id, recordID: rec!.id)
         return rec!
+    }
+
+    private func links(of rec: Record?) throws -> LinksOut {
+        guard let rec else { return LinksOut(recordID: nil, links: []) }
+        return LinksOut(recordID: rec.id, links: try store.connections(of: rec.id).filter { $0.other.status != "Archived" }.map { c in
+            .init(link: c.link.id, id: c.other.id, title: c.other.displayTitle, kindTitle: c.other.kind.title,
+                  label: c.outgoing ? c.link.relation.forward : c.link.relation.inverse, removable: c.outgoing)
+        })
+    }
+
+    private func mapped(_ items: [NewsItem]) throws -> [String: Int] {
+        guard items.contains(where: { $0.recordID != nil }) else { return [:] }
+        var degree: [RecordID: Int] = [:]
+        for l in try store.links() { degree[l.fromID, default: 0] += 1; degree[l.toID, default: 0] += 1 }
+        var out: [String: Int] = [:]
+        for i in items { if let r = i.recordID, let n = degree[r] { out[i.id] = n } }
+        return out
+    }
+
+    /// Putting a bookmark away would take its connections off the map with it, so those are removed knowingly first.
+    private func checkUnmapped(_ rec: Record) throws {
+        guard let c = try store.connections(of: rec.id).first(where: { $0.outgoing && $0.other.status != "Archived" }) else { return }
+        throw APIError(status: 422, message: "This page is mapped to “\(c.other.displayTitle)”. Remove that connection first.")
     }
 
     private func archive(_ rec: Record) throws {

@@ -227,9 +227,56 @@ function actions(i, onHide) {
       else { i.recordID = (await post(`news/items/${i.id}/keep`)).recordID; }
       draw();
     }) }, i.recordID ? "Bookmarked ✓" : "Bookmark"),
+    h("button", { class: "link", onclick: act(() => mapItem(i, draw)) }, mappedCount(i) ? `Mapped ✓ ${mappedCount(i)}` : "Map to existing node"),
     onHide ? h("button", { class: "link", onclick: act(async () => { await put("news/items/" + i.id, { hidden: true }); i.hidden = true; news.items = news.items.filter((x) => x.id !== i.id); onHide(); }) }, "Hide") : "");
   draw();
   return box;
+}
+
+const mappedCount = (i) => (news && news.mapped && news.mapped[i.id]) || 0;
+
+// ---------- mapping an article to something already on the map ----------
+const HOW = [["related", "is related to"], ["supports", "supports"], ["contradicts", "contradicts"], ["informs", "informs"]];
+const wordsOf = (t) => new Set((t || "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3 && !COMMON.has(w)));
+const COMMON = new Set("with from that this have will your what when they their into more than over about after says said does voor naar niet maar door deze zijn wordt heeft over".split(" "));
+
+async function mapItem(i, changed) {
+  const [data, first] = await Promise.all([get("news/map"), get(`news/items/${i.id}/links`)]);
+  let state = first, q = "";
+  const topic = wordsOf(i.title + " " + i.summary);
+  // Without a search, what shares words with the article comes first, then what was changed last.
+  const nodes = data.nodes.map((n, at) => ({ ...n, at, near: [...wordsOf(n.title)].filter((w) => topic.has(w)).length })).sort((a, b) => b.near - a.near || a.at - b.at);
+  const how = h("select", { "aria-label": "How this article connects" }, ...HOW.map(([v, t]) => h("option", { value: v }, t)));
+  const search = h("input", { type: "search", placeholder: "Search your map", "aria-label": "Search your map", oninput: (e) => { q = e.target.value.trim().toLowerCase(); draw(); } });
+  const linked = h("div", { class: "linked" }), list = h("div", { class: "nodes" });
+  const box = h("dialog", { class: "picker", "aria-labelledby": "picker-title" },
+    h("div", { class: "head" }, h("h2", { id: "picker-title" }, "Map to existing node"), h("button", { onclick: () => box.close() }, "Done")),
+    h("p", { class: "muted" }, i.title), linked,
+    h("div", { class: "find" }, h("label", {}, "This article ", how), search), list);
+  function update(s) {
+    state = s;
+    i.recordID = s.recordID;
+    if (news) { news.mapped = news.mapped || {}; news.mapped[i.id] = s.links.length; const x = news.items.find((n) => n.id === i.id); if (x) x.recordID = s.recordID; }
+    changed();
+    draw();
+  }
+  function draw() {
+    linked.replaceChildren(...state.links.map((l) => h("div", {}, h("span", {}, l.label + " ", h("strong", {}, l.title)),
+      l.removable ? h("button", { class: "link", "aria-label": "Remove the connection to " + l.title, onclick: act(async () => update(await post(`news/items/${i.id}/links/remove`, { link: l.link }))) }, "Remove") : null)),
+      state.links.length ? h("button", { class: "link", onclick: () => { box.close(); mapFocus = state.recordID; show("map"); } }, "Show on the map") : "");
+    const taken = new Set([state.recordID, ...state.links.map((l) => l.id)]);
+    const hits = nodes.filter((n) => !taken.has(n.id) && q.split(/\s+/).every((w) => (n.title + " " + n.kindTitle + " " + n.host).toLowerCase().includes(w)));
+    list.replaceChildren(...hits.slice(0, 60).map((n) => h("button", { onclick: act(async () => update(await post(`news/items/${i.id}/links`, { to: n.id, relation: how.value }))) },
+      h("span", { class: "dot " + n.group }), h("span", { class: "n" }, n.title), h("span", { class: "muted" }, n.kindTitle))),
+      hits.length ? "" : h("p", { class: "muted" }, nodes.length ? "Nothing on your map matches." : "Your map is still empty."),
+      hits.length > 60 || data.total > data.nodes.length ? h("p", { class: "muted" }, "Search to narrow this down.") : "");
+  }
+  box.addEventListener("click", (e) => { if (e.target === box) box.close(); });
+  box.addEventListener("close", () => box.remove());
+  draw();
+  document.body.append(box);
+  box.showModal();
+  search.focus();
 }
 
 /** Fetches the article (if it was not yet), then opens a draft that quotes and cites it. */
@@ -345,6 +392,7 @@ async function writeSaved(r) {
 
 // ---------- map ----------
 const GROUPS = { pages: ["Pages and clippings", "#b4752e"], writing: ["Writing", "#b03a48"], ideas: ["Ideas and research", "#3d7d8c"], notes: ["Notes", "#8a8f3c"], strategy: ["Strategy", "#7a62a8"] };
+let mapFocus = null; // a record to point at when the map opens
 async function mapView(root) {
   const data = await get("news/map");
   if (!alive("map")) return;
@@ -456,6 +504,7 @@ async function mapView(root) {
   }
   const ro = new ResizeObserver(() => { if (!touched) fit(); draw(); });
   ro.observe(canvas);
+  if (mapFocus) { picked = byId.get(mapFocus) || null; mapFocus = null; showCard(); }
   stopView = () => { ro.disconnect(); if (frame) cancelAnimationFrame(frame); };
   kick();
 }
@@ -536,6 +585,39 @@ async function sourcesView(root) {
     h("div", { class: "watchlist" }, ...watches.map((w) => h("div", {}, h("strong", {}, w.name), h("span", { class: "muted" }, w.words), h("button", { class: "link", onclick: act(async () => { await post(`news/watches/${w.id}/remove`); await again(); }) }, "Remove"))))));
 }
 
+// ---------- the Ontology Explorer, beside the news ----------
+// A separate app on this Mac, shown as it is. Nothing from CORTEX is sent to it.
+const EXPLORER = "http://127.0.0.1:8790"; // also in the page's security policy (ComposerAPI.swift)
+let explorerWidth = Number(localStorage.getItem("hub.explorer")) || 0;
+function sizeExplorer(px) {
+  const max = Math.max(360, innerWidth - 380);
+  explorerWidth = Math.round(Math.min(max, Math.max(360, px || innerWidth * 0.48)));
+  document.body.style.setProperty("--side", explorerWidth + "px");
+}
+async function toggleExplorer(open = $("#explorer").hidden) {
+  const box = $("#explorer"), b = $("#explorer-toggle");
+  box.hidden = !open;
+  b.setAttribute("aria-expanded", String(open));
+  b.classList.toggle("primary", open);
+  if (!open) { document.body.style.removeProperty("--side"); b.focus(); return; }
+  sizeExplorer(explorerWidth);
+  // Once loaded it stays as it was left, also when closed and opened again.
+  if (!$("iframe", box)) await loadExplorer();
+}
+async function loadExplorer() {
+  const box = $("#explorer");
+  const grip = h("div", { class: "grip", role: "separator", tabindex: "0", "aria-orientation": "vertical", "aria-label": "Width of the Ontology Explorer" });
+  grip.onpointerdown = (e) => { grip.setPointerCapture(e.pointerId); box.classList.add("resizing"); };
+  grip.onpointermove = (e) => { if (box.classList.contains("resizing")) sizeExplorer(innerWidth - e.clientX); };
+  grip.onpointerup = grip.onpointercancel = () => { box.classList.remove("resizing"); localStorage.setItem("hub.explorer", explorerWidth); };
+  grip.onkeydown = (e) => { const d = { ArrowLeft: 40, ArrowRight: -40 }[e.key]; if (d) { e.preventDefault(); sizeExplorer(explorerWidth + d); localStorage.setItem("hub.explorer", explorerWidth); } };
+  const top = h("div", { class: "top" }, h("strong", {}, "Ontology Explorer"), h("a", { class: "button", href: EXPLORER, target: "_blank", rel: "noopener noreferrer" }, "Open in its own tab"), h("button", { onclick: () => toggleExplorer(false) }, "Close"));
+  // A frame cannot tell that nothing answered, so that is asked first.
+  const up = await fetch(EXPLORER, { mode: "no-cors", cache: "no-store" }).then(() => true, () => false);
+  box.replaceChildren(grip, top, up ? h("iframe", { src: EXPLORER, title: "Ontology Explorer" })
+    : h("div", { class: "empty" }, h("h2", {}, "The Explorer is not running"), h("p", {}, "Start it on this Mac with scripts/explorer start in its folder, then try again."), h("button", { onclick: act(loadExplorer) }, "Try again")));
+}
+
 // ---------- start ----------
 document.addEventListener("DOMContentLoaded", () => {
   if (!token()) { $("#pairing").hidden = false; return; }
@@ -549,7 +631,9 @@ document.addEventListener("DOMContentLoaded", () => {
     const full = await get("news/items/" + r.item.id);
     if (reading === r.item.id && full.item.title !== r.item.title) openItem(full.item);
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#reader").hidden) closeReader(); });
+  $("#explorer-toggle").onclick = act(() => toggleExplorer());
+  window.addEventListener("resize", () => { if (!$("#explorer").hidden) sizeExplorer(explorerWidth); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#reader").hidden && !$("dialog[open]")) closeReader(); });
   window.addEventListener("hashchange", () => { const v = location.hash.slice(1).split("&")[0]; if (v !== view) show(v); });
   // hub.html#channels&piece=<id>: from the app's Publications screen.
   const [first, ...rest] = location.hash.slice(1).split("&");
