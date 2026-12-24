@@ -497,6 +497,20 @@ class DraftIn(BaseModel):
     focus: str = ""
 
 
+class ArticleIn(BaseModel):
+    title: str = ""
+    url: str
+    concept_id: str | None = None
+    new_concept: str | None = None
+
+
+@router.post("/api/projects/{pid}/link-article")
+def link_article(pid: str, body: ArticleIn, handle: str = A):
+    """A news article (title and address only) classified under a concept, confirmed by the person in the sidebar."""
+    from . import articles
+    return run(handle, articles.link, pid, body.title, body.url, body.concept_id, body.new_concept)
+
+
 class LogicIn(BaseModel):
     premises: list[str] = []
     conclusion: str = ""

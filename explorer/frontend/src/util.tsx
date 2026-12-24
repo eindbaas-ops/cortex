@@ -7,6 +7,7 @@ export type Route =
   | { page: "home" }
   | { page: "library" }
   | { page: "writing" }
+  | { page: "link-article"; params: URLSearchParams }
   | { page: "project"; projectId: string; view: string; params: URLSearchParams };
 
 export function parseRoute(hash: string): Route {
@@ -15,6 +16,7 @@ export function parseRoute(hash: string): Route {
   const parts = path.split("/").filter(Boolean);
   if (parts[0] === "library") return { page: "library" };
   if (parts[0] === "writing") return { page: "writing" };
+  if (parts[0] === "link-article") return { page: "link-article", params: new URLSearchParams(qs || "") };
   if (parts[0] === "p" && parts[1]) {
     return { page: "project", projectId: parts[1], view: parts[2] || "", params: new URLSearchParams(qs || "") };
   }

@@ -1,3 +1,4 @@
+import { LinkArticle } from "./LinkArticle";
 import { WritingPage } from "./Writing";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, getActor, setActor, type Registry } from "./api";
@@ -75,7 +76,7 @@ export function App() {
           )}
         </header>
         <main className="main">
-          {route.page === "home" ? <Home key={session.actor.handle} /> : route.page === "library" ? <LibraryPage key={session.actor.handle} /> : route.page === "writing" ? <WritingPage key={session.actor.handle} /> : <ProjectPage key={route.projectId + session.actor.handle} route={route} />}
+          {route.page === "home" ? <Home key={session.actor.handle} /> : route.page === "library" ? <LibraryPage key={session.actor.handle} /> : route.page === "writing" ? <WritingPage key={session.actor.handle} /> : route.page === "link-article" ? <LinkArticle key={route.params.toString()} params={route.params} /> : <ProjectPage key={route.projectId + session.actor.handle} route={route} />}
         </main>
         {paletteOpen && <Palette onClose={() => setPaletteOpen(false)} projectId={route.page === "project" ? route.projectId : undefined} />}
         {toasts}

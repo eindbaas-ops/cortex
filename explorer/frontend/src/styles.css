@@ -465,3 +465,9 @@ tr.clickable { cursor: pointer; }
   .topbar .search-trigger { flex: 0 0 auto; min-width: 0; padding: 4px 8px; }
   .topbar .integrations summary { font-size: 0; } .topbar .integrations summary .dot { font-size: 12px; }
 }
+
+.link-article { max-width: 560px; }
+.link-article .concept-list { gap: 4px; }
+.link-article .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.banner.ok { background: #e9f6ee; border: 1px solid #bfe3cc; padding: 8px 10px; border-radius: 8px; }
+.link-article .btn { white-space: normal; text-align: left; height: auto; }

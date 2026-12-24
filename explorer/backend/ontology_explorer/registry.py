@@ -127,7 +127,7 @@ OBJECT_TYPES: list[ObjectType] = [
         "top_concept": {"type": "boolean"}, "redirect_to": STR, "merged_from": STR_LIST,
     }), ("facet", "pref_label_en", "pref_label_nl", "alt_en", "alt_nl", "definition", "examples", "exclusions", "scope_note")),
     ObjectType("source", "knowledge", "Source", "SRC", schema({
-        "source_system": {"enum": ["slack", "gong", "drive", "notion", "pdf", "ticketing", "manual", "webhook", "folder"]},
+        "source_system": {"enum": ["slack", "gong", "drive", "notion", "pdf", "ticketing", "manual", "webhook", "folder", "web"]},
         "origin_system": STR, "external_id": STR, "external_revision": STR, "doc_type": STR, "owner": STR, "steward": STR,
         "language": {"enum": ["en", "nl", "mixed"]}, "audience": STR_LIST,
         "sensitivity": {"enum": ["public", "internal", "restricted"]},
