@@ -252,7 +252,8 @@ async function mapItem(i, changed) {
   const box = h("dialog", { class: "picker", "aria-labelledby": "picker-title" },
     h("div", { class: "head" }, h("h2", { id: "picker-title" }, "Map to existing node"), h("button", { onclick: () => box.close() }, "Done")),
     h("p", { class: "muted" }, i.title), linked,
-    h("div", { class: "find" }, h("label", {}, "This article ", how), search), list);
+    h("div", { class: "find" }, h("label", {}, "This article ", how), search), list,
+    h("div", { class: "foot" }, h("span", { class: "muted" }, "Looking for a concept in the Ontology Explorer?"), h("button", { onclick: act(async () => { box.close(); await linkInExplorer(i); }) }, "Link it there")));
   function update(s) {
     state = s;
     i.recordID = s.recordID;
@@ -586,7 +587,7 @@ async function sourcesView(root) {
 }
 
 // ---------- the Ontology Explorer, beside the news ----------
-// A separate app on this Mac, shown as it is. Nothing from CORTEX is sent to it.
+// A separate app on this Mac, shown as it is. Nothing from CORTEX is sent to it, except an article's title and address when asked.
 const EXPLORER = "http://127.0.0.1:8790"; // also in the page's security policy (ComposerAPI.swift)
 let explorerWidth = Number(localStorage.getItem("hub.explorer")) || 0;
 function sizeExplorer(px) {
@@ -594,7 +595,7 @@ function sizeExplorer(px) {
   explorerWidth = Math.round(Math.min(max, Math.max(360, px || innerWidth * 0.48)));
   document.body.style.setProperty("--side", explorerWidth + "px");
 }
-async function toggleExplorer(open = $("#explorer").hidden) {
+async function toggleExplorer(open = $("#explorer").hidden, path = "") {
   const box = $("#explorer"), b = $("#explorer-toggle");
   box.hidden = !open;
   b.setAttribute("aria-expanded", String(open));
@@ -602,9 +603,27 @@ async function toggleExplorer(open = $("#explorer").hidden) {
   if (!open) { document.body.style.removeProperty("--side"); b.focus(); return; }
   sizeExplorer(explorerWidth);
   // Once loaded it stays as it was left, also when closed and opened again.
-  if (!$("iframe", box)) await loadExplorer();
+  const frame = $("iframe", box);
+  if (!frame) await loadExplorer(path);
+  else if (path) frame.src = EXPLORER + "/" + path;
 }
-async function loadExplorer() {
+/** Opens the Explorer's own page for linking an article. Only its title and address go along; choosing and saving happen there. */
+let handing = null, handed = 0;
+async function linkInExplorer(i) {
+  const n = String(++handed);
+  handing = { n, title: i.title, ready: false };
+  await toggleExplorer(true, "#/link-article?" + new URLSearchParams({ title: i.title, url: i.url, from: location.origin, n }));
+  if (!$("#explorer iframe")) return; // not running; the sidebar says so
+  await wait(6000);
+  if (handing && handing.n === n && !handing.ready && !$("#explorer").hidden) note("This version of the Ontology Explorer cannot take articles yet. It needs an update.", true);
+}
+window.addEventListener("message", (e) => {
+  const frame = $("#explorer iframe"), m = e.data;
+  if (e.origin !== EXPLORER || !frame || e.source !== frame.contentWindow || !m || !handing || m.n !== handing.n) return;
+  if (m.type === "explorer:link-ready") handing.ready = true;
+  if (m.type === "explorer:linked") { handing.ready = true; note(`“${handing.title}” is linked to ${String(m.concept || "the concept").slice(0, 120)} in the Ontology Explorer.`); }
+});
+async function loadExplorer(path = "") {
   const box = $("#explorer");
   const grip = h("div", { class: "grip", role: "separator", tabindex: "0", "aria-orientation": "vertical", "aria-label": "Width of the Ontology Explorer" });
   grip.onpointerdown = (e) => { grip.setPointerCapture(e.pointerId); box.classList.add("resizing"); };
@@ -614,8 +633,8 @@ async function loadExplorer() {
   const top = h("div", { class: "top" }, h("strong", {}, "Ontology Explorer"), h("a", { class: "button", href: EXPLORER, target: "_blank", rel: "noopener noreferrer" }, "Open in its own tab"), h("button", { onclick: () => toggleExplorer(false) }, "Close"));
   // A frame cannot tell that nothing answered, so that is asked first.
   const up = await fetch(EXPLORER, { mode: "no-cors", cache: "no-store" }).then(() => true, () => false);
-  box.replaceChildren(grip, top, up ? h("iframe", { src: EXPLORER, title: "Ontology Explorer" })
-    : h("div", { class: "empty" }, h("h2", {}, "The Explorer is not running"), h("p", {}, "Start it on this Mac with scripts/explorer start in its folder, then try again."), h("button", { onclick: act(loadExplorer) }, "Try again")));
+  box.replaceChildren(grip, top, up ? h("iframe", { src: EXPLORER + "/" + path, title: "Ontology Explorer" })
+    : h("div", { class: "empty" }, h("h2", {}, "The Explorer is not running"), h("p", {}, "Start it on this Mac with scripts/explorer start in its folder, then try again."), h("button", { onclick: act(() => loadExplorer(path)) }, "Try again")));
 }
 
 // ---------- start ----------

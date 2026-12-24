@@ -77,6 +77,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .picker .find { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .picker .find input { flex: 1 1 200px; width: auto; }
 .picker .find select { width: auto; }
+.picker .foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 10px; }
 .picker .nodes { flex: 1; overflow: auto; min-height: 0; border-top: 1px solid var(--line); }
 .picker .nodes button { border: 0; border-radius: 6px; width: 100%; text-align: left; display: flex; gap: 10px; align-items: center; padding: 8px 6px; }
 .picker .nodes .n { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -132,7 +133,7 @@ table.feeds { width: 100%; border-collapse: collapse; }
 /* No room for two columns: the Explorer covers the hub, and closes again. */
 @media (max-width: 900px) { .explorer { position: fixed; inset: 0; width: auto; z-index: 12; padding-top: env(safe-area-inset-top); } .explorer .grip { display: none; } .reader { position: fixed; right: 0; width: min(640px, 100vw); } }
 @media (max-width: 720px) {
-  #explorer-toggle { display: none; }
+  #explorer-toggle, .picker .foot { display: none; }
   .hub-bar { flex-wrap: wrap; gap: 8px; } .hub-bar .modes { order: 3; flex-basis: 100%; } .hub-bar .spacer { display: none; } .hub-bar .add { flex: 1 1 0; }
   .page { padding: 14px 16px 60px; }
   .story.lead .open { grid-template-columns: 1fr; gap: 10px; } .story.lead h3 { font-size: 24px; }
