@@ -448,3 +448,20 @@ tr.clickable { cursor: pointer; }
 .piece.open{box-shadow:0 0 0 1px var(--accent,#2b59c3)}
 @media (max-width:1100px){.writing .stage-board{grid-template-columns:repeat(3,minmax(180px,1fr))}}
 .dot-on { background: var(--ok, #2e9e5b); }
+
+/* narrow widths (e.g. the CORTEX sidebar, 360 px and up) */
+.capture { flex-wrap: wrap; }
+.capture input { min-width: 200px; }
+.capture select { min-width: 0; max-width: 100%; }
+@media (max-width: 760px) {
+  .topbar { gap: 8px; overflow-x: auto; }
+  .topbar .search-trigger span { display: none; }
+  .capture select, .capture .btn { flex: 1 1 auto; }
+  .home-head { flex-direction: column; align-items: stretch; gap: 10px; }
+  .tiles { grid-template-columns: 1fr !important; }
+}
+@media (max-width: 520px) {
+  .topbar .crumbs, .topbar .actor { display: none; }
+  .topbar .search-trigger { flex: 0 0 auto; min-width: 0; padding: 4px 8px; }
+  .topbar .integrations summary { font-size: 0; } .topbar .integrations summary .dot { font-size: 12px; }
+}
