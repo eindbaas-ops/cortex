@@ -313,10 +313,14 @@ async function savedView(root) {
   draw();
   root.replaceChildren(h("div", { class: "page" }, bar, grid));
 }
+/** The first lines of a note without its Markdown marks. */
+function plain(t) {
+  return t.replace(/^[>#\- ]+/gm, "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*\*|__|`/g, "");
+}
 function clip(r, gone) {
   return h("article", { class: "clip" }, r.itemID ? picture(r.itemID) : null, h("div", { class: "in" },
     h("div", { class: "by" }, [r.host || r.kindTitle, ago(r.createdAt)].join(" · ")),
-    h("h3", {}, r.title), r.excerpt ? h("p", {}, r.excerpt.replace(/^[>#\- ]+/gm, "")) : null,
+    h("h3", {}, r.title), r.excerpt ? h("p", {}, plain(r.excerpt)) : null,
     r.usedIn.length ? h("div", { class: "used" }, "Used in ", ...r.usedIn.flatMap((u, n) => [n ? ", " : "", h("a", { href: "./#open=" + u.id }, u.title)])) : null,
     h("div", { class: "acts" },
       r.kind !== "quotation" ? h("button", { class: "link", onclick: act(() => writeSaved(r)) }, "Write on this") : null,

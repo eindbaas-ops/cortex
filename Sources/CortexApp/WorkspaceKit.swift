@@ -278,10 +278,13 @@ struct Board<Content: View>: View {
     var body: some View {
         // One scroll area in both directions. Columns scrolling on their own inside a sideways
         // scroll view (nested NSScrollViews) let a long column push the whole window out of shape.
-        ScrollView([.horizontal, .vertical]) {
-            HStack(alignment: .top, spacing: 12) { content() }
-                .padding(16)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // A two-way scroll view centres content smaller than itself, so the content is made at least as large.
+        GeometryReader { g in
+            ScrollView([.horizontal, .vertical]) {
+                HStack(alignment: .top, spacing: 12) { content() }
+                    .padding(16)
+                    .frame(minWidth: g.size.width, minHeight: g.size.height, alignment: .topLeading)
+            }
         }
         // Report a modest ideal size: the split view sizes the window from its columns' ideal
         // sizes, and a scroll view's ideal size is its whole content.
