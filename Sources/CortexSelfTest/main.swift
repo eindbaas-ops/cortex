@@ -1220,6 +1220,63 @@ test("channel texts use your own words, fit, and open the right window") {
     check(Channel.x.composeURL("a & b?\né")?.absoluteString == "https://x.com/intent/post?text=a%20%26%20b%3F%0A%C3%A9", "encoded: \(Channel.x.composeURL("a & b?\né")?.absoluteString ?? "")")
 }
 
+test("radars: whole words, tenders, jobs, and corrections that move a closing date") {
+    let m = WordMatcher(Radar(id: "r", name: "R", strong: "AI consultant, informatiebeheer*", words: "AI, software, data", without: "schoonmaak*"))
+    check(m.match(title: "We maintain data", text: "") == nil, "one ordinary word is not enough, and AI is not in maintain")
+    check(m.match(title: "Software for data", text: "")?.matched == ["software", "data"], "two ordinary words are")
+    check(m.match(title: "Informatiebeheersysteem", text: "")?.matched == ["informatiebeheer"], "a star finds longer words")
+    check(m.match(title: "Senior AI Consultant", text: "")!.score > m.match(title: "Role", text: "an AI consultant")!.score, "the title counts more")
+    check(m.match(title: "AI consultant", text: "voor schoonmaakdiensten") == nil, "left out")
+
+    func notice(_ id: Int, _ type: String, _ day: String, _ closes: String?) -> String {
+        "{\"publicatieId\":\"\(id)\",\"publicatieDatum\":\"\(day)\",\"aanbestedingNaam\":\"Platform iPaaS\",\"opdrachtgeverNaam\":\"School\",\"kenmerk\":77,\"typePublicatie\":{\"code\":\"\(type)\",\"omschrijving\":\"x\"},"
+            + "\"sluitingsDatum\":\(closes.map { "\"\($0)\"" } ?? "null"),\"link\":{\"href\":\"https://www.tenderned.nl/aankondigingen/overzicht/\(id)\"}}"
+    }
+    func tenders(_ n: String...) throws -> [ParsedItem] {
+        try FeedReader.parse(Data("{\"content\":[\(n.joined(separator: ","))]}".utf8), kind: .tenders, url: URL(string: "https://www.tenderned.nl/x")!).items
+    }
+    let iso = { (d: Date) in String(ISO8601DateFormatter().string(from: d).prefix(10)) }
+    let now = Date(), day = 86_400.0
+    let first = try tenders(notice(1, "AAO", iso(now - 5 * day), iso(now + 20 * day) + "T10:00:00"), notice(2, "AGO", iso(now), nil))
+    check(first.count == 1 && first[0].deadline != nil, "awards are left out, closing dates are read")
+    let winter = try tenders(notice(3, "AAO", "2026-12-20", "2027-01-29T10:00:00"))
+    check(winter[0].deadline == ISO8601DateFormatter().date(from: "2027-01-29T09:00:00Z"), "closing hours are Dutch time")
+
+    let news = try NewsStore(path: ":memory:")
+    let pack = """
+    {"radars":[{"id":"tender","name":"Tender","strong":["iPaaS"],"feeds":[{"url":"https://www.tenderned.nl/x","title":"TenderNed","kind":"tenders"}],
+      "findings":[{"url":"https://example.org/a","title":"Researched","why":"Because","next":"Call","deadline":"\(iso(now + 9 * day))"}]}]}
+    """
+    let counts = try news.importRadars(Data(pack.utf8))
+    check(counts.radars == 1 && counts.findings == 1 && counts.newFeeds.count == 1, "import")
+    check(try news.importRadars(Data(pack.utf8)).newFeeds.isEmpty && news.signals().count == 1, "importing again changes nothing")
+    let feed = NewsStore.id(for: "https://www.tenderned.nl/x")
+    try news.ingest(first, feedID: feed, now: now - 3600)
+    try news.scanRadars()
+    try news.scanRadars()
+    check(try news.items().isEmpty, "a radar's own sources stay out of News")
+    var s = try news.signals()
+    check(s.count == 2 && s[0].title == "Researched" && s[1].matched == ["iPaaS"], "researched first, live once: \(s.map(\.title))")
+    try news.ingest(try tenders(notice(9, "REC", iso(now), iso(now + 40 * day) + "T10:00:00")), feedID: feed)
+    try news.scanRadars()
+    s = try news.signals()
+    check(s.count == 2 && s[1].movedFrom == first[0].deadline && s[1].deadline! > first[0].deadline!, "a correction moves the date instead of adding a finding")
+    try news.decide(s[0].id, .dismissed)
+    _ = try news.importRadars(Data(pack.utf8))
+    check(try news.signal(s[0].id)?.state == .dismissed, "a decision survives a new import")
+    check((try? news.importRadars(Data("{\"radars\":[{\"id\":\"x\",\"name\":\"X\",\"feeds\":[{\"url\":\"http://localhost:1\",\"title\":\"\"}]}]}".utf8))) == nil, "no sources on this Mac")
+    try news.prune(now: now + 60 * day)
+    check(try news.signals().map(\.state) == [.dismissed], "undecided finds leave with their news")
+
+    let job = "{\"jobs\":[{\"title\":\"Engineer\",\"jobUrl\":\"https://jobs.ashbyhq.com/acme/1\",\"location\":\"Spain\",\"secondaryLocations\":[{\"location\":\"Netherlands\"}],\"isRemote\":true,\"publishedAt\":\"2026-12-01T10:00:00.000+00:00\"}]}"
+    let jobs = try FeedReader.parse(Data(job.utf8), kind: .jobs, url: URL(string: "https://api.ashbyhq.com/posting-api/job-board/acme")!).items
+    check(jobs.first?.summary.hasPrefix("Remote · Netherlands, Spain") == true && jobs.first?.published != nil, "jobs: \(jobs.first?.summary ?? "")")
+    let shop = "<h3><a href=\"/te-koop/111155/x\">Hosting te koop</a></h3><span>Aangeboden sinds 2 december 2026</span><ul><li>Brabant</li></ul><h3><a href=\"/over-ons\">Over ons</a></h3>"
+    let sale = try FeedReader.parse(Data(shop.utf8), kind: .page, url: URL(string: "https://example.org/")!).items
+    check(sale.count == 1 && sale[0].url == "https://example.org/te-koop/111155/x" && sale[0].published == FeedDate.parse("2026-12-02"), "listings")
+    check(NewsStore.id(for: "http://arxiv.org/abs/2612.31632v1") == NewsStore.id(for: "https://arxiv.org/abs/2612.31632"), "one paper, not one per revision")
+}
+
 test("news hub API: bookmark, write on it, map; nothing can be published") {
     let store = try RecordStore.inMemory()
     let api = ComposerAPI(store: store, config: .init(port: 4310))
@@ -1304,6 +1361,33 @@ test("news hub API: bookmark, write on it, map; nothing can be published") {
     check(call("POST", "records/\(m!.id)/verify", ["version": m!.version]).0 == 400, "only sources")
     check(call("POST", "news/channels/\(m!.id)/x/publish", [:]).0 == 404 && call("POST", "news/publish", [:]).0 == 404, "no posting route")
     check(call("POST", "news/feeds", ["url": "http://localhost:4310"]).0 == 400, "no feeds from this Mac")
+
+    // Radars: a finding becomes one record, only when asked.
+    let before = try store.records().count
+    _ = try news.importRadars(Data("""
+    {"radars":[{"id":"t","name":"Tender","findings":[
+      {"url":"https://www.tenderned.nl/aankondigingen/overzicht/1","title":"Archive","why":"Fits","next":"Read it","uncertain":"Budget","deadline":"2099-01-12"},
+      {"url":"https://example.org/fund","title":"Fund"},{"url":"https://example.org/skip","title":"Skip"}]}]}
+    """.utf8))
+    let found = try news.signals()
+    let listed = ((call("GET", "news/radars").1 as? [String: Any])?["signals"] as? [Any])?.count, unchanged = try store.records().count
+    check(listed == 3 && unchanged == before, "findings are not records yet")
+    let a1 = call("POST", "news/signals/\(found[0].id)/accept", ["kind": "opportunity"])
+    let tender = try store.record((a1.1 as? [String: Any])?["recordID"] as? String ?? "")
+    check(a1.0 == 201 && tender?.kind == .tender && tender?.dueDate != nil && tender?.body.contains("**Next step:** Read it") == true, "a tender with its closing date")
+    _ = call("POST", "news/signals/\(found[0].id)/accept", ["kind": "opportunity"])
+    check(try store.records().count == before + 1, "accepted once")
+    check(call("POST", "news/signals/\(found[0].id)/dismiss", [:]).0 == 422, "a record is not dismissed from here")
+    let a2 = call("POST", "news/signals/\(found[1].id)/accept", ["kind": "research"])
+    check(try store.record((a2.1 as? [String: Any])?["recordID"] as? String ?? "")?.kind == .research, "research")
+    check(call("POST", "news/signals/\(found[2].id)/accept", ["kind": "dismissed"]).0 == 400, "only two ways to accept")
+    check((call("POST", "news/signals/\(found[2].id)/dismiss", [:]).1 as? [String: Any])?["state"] as? String == "dismissed", "dismiss")
+    check((call("POST", "news/signals/\(found[2].id)/restore", [:]).1 as? [String: Any])?["state"] as? String == "new", "put back")
+    let own = call("POST", "news/radars", ["name": "Mine", "strong": "one,\ntwo"]).1 as? [String: Any]
+    check(own?["strong"] as? String == "one, two" && call("POST", "news/radars", ["name": " "]).0 == 400, "your own radar")
+    let gone = call("POST", "news/radars/\(own?["id"] as? String ?? "")/remove", [:]).0
+    check(try news.radars().count == 1, "removed")
+    check(gone == 200, "removal answered")
 }
 
 print("\n\(passed) checks passed, \(failures) failed")

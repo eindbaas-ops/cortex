@@ -97,7 +97,7 @@ function ago(d) {
 }
 
 // ---------- shell ----------
-const VIEWS = [["news", "News"], ["saved", "Saved"], ["map", "Map"], ["channels", "Channels"], ["sources", "Sources"]];
+const VIEWS = [["news", "News"], ["radars", "Radars"], ["saved", "Saved"], ["map", "Map"], ["channels", "Channels"], ["sources", "Sources"]];
 let view = "news", stopView = null;
 const alive = (v) => view === v;
 
@@ -111,7 +111,7 @@ function show(v) {
   const root = $("#view");
   root.scrollTop = 0;
   root.replaceChildren(h("div", { class: "page muted" }, "Loading…"));
-  ({ news: newsView, saved: savedView, map: mapView, channels: channelsView, sources: sourcesView })[view](root)
+  ({ news: newsView, radars: radarsView, saved: savedView, map: mapView, channels: channelsView, sources: sourcesView })[view](root)
     .catch((e) => root.replaceChildren(h("div", { class: "empty" }, h("h2", {}, "This could not be loaded"), h("p", {}, e.message))));
 }
 
@@ -327,6 +327,122 @@ async function openItem(i, others = []) {
     else text.replaceChildren(...(r.item.summary ? [h("p", {}, r.item.summary)] : []),
       h("p", { class: "muted" }, (r.article.error || "The article is taking too long.") + " You can still write on it, or open the original."));
   } catch (e) { if (reading === i.id) text.replaceChildren(h("p", {}, i.summary), h("p", { class: "muted" }, e.message)); }
+}
+
+// ---------- radars ----------
+// Standing questions with their own sources. A finding waits here until you make it research, an opportunity, or nothing.
+let radarOn = localStorage.getItem("hub.radar") || "all", radarCut = "all", radarShown = 30;
+const CUTS = [["all", "Waiting"], ["soon", "Closing soon"], ["researched", "Researched"], ["live", "From live sources"], ["done", "Decided"]];
+const daysLeft = (s) => (s.deadline ? (new Date(s.deadline) - Date.now()) / 864e5 : null);
+const inCut = {
+  all: (s) => s.state === "new", soon: (s) => s.state === "new" && s.deadline && daysLeft(s) >= 0 && daysLeft(s) <= 30,
+  researched: (s) => s.state === "new" && !!s.why, live: (s) => s.state === "new" && !s.why, done: (s) => s.state !== "new",
+};
+function closes(s) {
+  const d = daysLeft(s);
+  if (d === null) return null;
+  const on = new Date(s.deadline).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+  if (d < 0) return h("span", { class: "due past" }, "Closed " + on);
+  const n = Math.round((new Date(s.deadline).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
+  return h("span", { class: "due" + (n <= 14 ? " near" : "") }, `Closes ${n === 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`} · ${on}${s.movedFrom ? ", moved from " + new Date(s.movedFrom).toLocaleDateString([], { day: "numeric", month: "short" }) : ""}`);
+}
+
+async function radarsView(root) {
+  let data = await get("news/radars");
+  if (!alive("radars")) return;
+  const left = h("nav", { class: "pieces radarlist", "aria-label": "Radars" }), right = h("div");
+  const reload = async () => { data = await get("news/radars"); if (alive("radars")) draw(); };
+  if (!data.radars.some((r) => r.id === radarOn)) radarOn = "all";
+  const waiting = (id) => data.signals.filter((s) => s.state === "new" && (id === "all" || s.radar === id)).length;
+  const pick = (id, name) => h("button", { class: radarOn === id ? "on" : "", "aria-current": radarOn === id ? "true" : null, onclick: () => { radarOn = id; radarShown = 30; localStorage.setItem("hub.radar", id); draw(); } },
+    h("span", { class: "n" }, name), h("span", { class: "muted" }, waiting(id)));
+  function draw() {
+    if (!data.radars.length) {
+      root.replaceChildren(h("div", { class: "empty" }, h("h2", {}, "No radars yet"), h("p", {}, "A radar is a question you keep asking: which tenders fit, what was released, which funding opens. Give it words and sources, and what it finds waits here."),
+        h("button", { class: "primary", onclick: () => editRadar(null, data, reload) }, "Make a radar")));
+      return;
+    }
+    const names = new Map(data.radars.map((r) => [r.id, r.name])), radar = data.radars.find((r) => r.id === radarOn);
+    left.replaceChildren(pick("all", "All radars"), ...data.radars.map((r) => pick(r.id, r.name)), h("button", { class: "link", onclick: () => editRadar(null, data, reload) }, "New radar"));
+    const mine = data.signals.filter((s) => radarOn === "all" || s.radar === radarOn);
+    const list = mine.filter(inCut[radarCut]);
+    if (radarCut === "soon") list.sort((a, b) => (a.deadline < b.deadline ? -1 : 1));
+    const feeds = radar ? data.feeds.filter((f) => radar.feeds.includes(f.id)) : [], bad = feeds.filter((f) => f.enabled && f.lastError);
+    right.replaceChildren(...[
+      h("div", { class: "radarhead" }, h("h2", {}, radar ? radar.name : "All radars"), radar ? h("button", { onclick: () => editRadar(radar, data, reload) }, "Edit radar") : null),
+      radar && radar.question ? h("p", {}, radar.question) : null,
+      radar ? h("p", { class: "muted" }, feeds.length ? "Reads " + feeds.map((f) => f.title).join(", ") + "." : "No live sources yet.",
+        bad.length ? h("span", { class: "bad" }, " Not answering: " + bad.map((f) => `${f.title} (${f.lastError})`).join("; ")) : null) : null,
+      radar && radar.places.length ? h("p", { class: "muted" }, "Look at by hand: ", ...radar.places.flatMap((p, n) => [n ? ", " : "", safeLink(p.url) ? h("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, p.title) : p.title])) : null,
+      h("div", { class: "filters" }, ...CUTS.map(([id, label]) => h("button", { class: radarCut === id ? "on" : "", "aria-pressed": String(radarCut === id), onclick: () => { radarCut = id; radarShown = 30; draw(); } }, `${label} ${mine.filter(inCut[id]).length}`)),
+        h("span", { class: "spacer" }), h("span", { class: "muted" }, data.refreshing ? "Fetching…" : data.refreshedAt ? "Updated " + ago(data.refreshedAt) : ""),
+        h("button", { onclick: act(async () => { await post("news/refresh"); await wait(4000); await reload(); }) }, "Refresh")),
+      ...list.slice(0, radarShown).map((s) => signalCard(s, radarOn === "all" ? names.get(s.radar) : null, (next) => { data.signals = data.signals.map((x) => (x.id === next.id ? next : x)); draw(); })),
+      list.length ? "" : h("p", { class: "muted" }, radarCut === "done" ? "Nothing decided yet." : "Nothing here right now."),
+      list.length > radarShown ? h("p", {}, h("button", { onclick: () => { radarShown += 30; draw(); } }, "Show more")) : null].filter(Boolean));
+    root.replaceChildren(h("div", { class: "page" }, h("div", { class: "channels" }, left, right)));
+  }
+  draw();
+}
+
+function signalCard(s, radar, changed) {
+  const decide = (path, body) => act(async () => changed(await post(`news/signals/${s.id}/${path}`, body)));
+  const done = { research: "Kept as research", opportunity: "Saved as an opportunity", dismissed: "Dismissed" }[s.state];
+  const open = act(async () => openItem(s.itemID ? (await get("news/items/" + s.itemID).catch(() => post("news/items", { url: s.url }))).item : (await post("news/items", { url: s.url })).item));
+  return h("article", { class: "signal" },
+    h("div", { class: "by" }, [radar, s.source, s.published ? ago(s.published) : null].filter(Boolean).join(" · "), closes(s)),
+    h("h3", {}, h("button", { onclick: open }, s.title)),
+    s.why ? h("p", {}, s.why) : s.summary ? h("p", { class: "muted short" }, s.summary) : null,
+    s.next ? h("p", {}, h("strong", {}, "Next step: "), s.next) : null,
+    s.uncertain ? h("p", { class: "muted" }, h("strong", {}, "Not certain: "), s.uncertain) : null,
+    !s.why && s.matched.length ? h("p", { class: "muted" }, "Found because it mentions " + s.matched.join(", ") + ".") : null,
+    h("div", { class: "acts" }, ...(s.state === "new"
+      ? [h("button", { onclick: decide("accept", { kind: "research" }) }, "Research"), h("button", { onclick: decide("accept", { kind: "opportunity" }) }, "Opportunity"), h("button", { onclick: decide("dismiss") }, "Dismiss")]
+      : [h("span", { class: "muted" }, done), s.recordID ? h("a", { href: "./#open=" + s.recordID }, "Open in Composer") : h("button", { class: "link", onclick: decide("restore") }, "Put back")]),
+      safeLink(s.url) ? h("a", { href: s.url, target: "_blank", rel: "noopener noreferrer" }, "Original") : null));
+}
+
+function editRadar(r, data, done) {
+  const field = (label, hint, value, rows) => { const el = rows ? h("textarea", { rows, value: value || "" }) : h("input", { type: "text", value: value || "" }); return [el, h("label", {}, h("strong", {}, label), hint ? h("span", { class: "muted" }, hint) : null, el)]; };
+  const [name, nameRow] = field("Name", "", r && r.name);
+  const [question, questionRow] = field("What are you looking for?", "", r && r.question, 2);
+  const [strong, strongRow] = field("Telling words", "One of these is enough. Commas between them; end with * to include longer words.", r && r.strong, 3);
+  const [words, wordsRow] = field("Other words", "It takes two of these.", r && r.words, 3);
+  const [without, withoutRow] = field("Leave out anything with", "", r && r.without, 2);
+  const follow = new Set(r ? r.feeds : []);
+  const feeds = data.feeds.filter((f) => f.enabled || follow.has(f.id));
+  const extra = h("input", { type: "text", inputmode: "url", placeholder: "Add a site, feed or jobs.ashbyhq.com board", "aria-label": "Add a source" });
+  const save = h("button", { class: "primary" }, "Save radar");
+  const box = h("dialog", { class: "picker radaredit", "aria-labelledby": "radar-title" }, h("form", { onsubmit: act(async () => {
+    save.disabled = true; save.textContent = "Saving…";
+    try {
+      const body = { name: name.value, question: question.value, strong: strong.value, words: words.value, without: without.value, feeds: [...follow], places: r ? r.places : [] };
+      const kept = r ? await put("news/radars/" + r.id, body) : await post("news/radars", body);
+      if (extra.value.trim()) {
+        save.textContent = "Looking for its feed…";
+        const { job } = await post("news/feeds", { url: extra.value, radar: kept.id });
+        r = kept; // a second try changes this radar instead of making another
+        for (let n = 0, j = {}; j.state !== "ok"; n++) { if (n > 60) throw new Error("The site did not answer in time."); await wait(700); j = await get("news/feeds/jobs/" + job); if (j.state === "failed") throw new Error(j.error); }
+      }
+      radarOn = kept.id;
+      box.close();
+      await done();
+    } catch (e) { problem.textContent = e.message; } finally { save.disabled = false; save.textContent = "Save radar"; }
+  }) },
+    h("div", { class: "head" }, h("h2", { id: "radar-title" }, r ? "Edit radar" : "New radar"), h("button", { type: "button", onclick: () => box.close() }, "Cancel")),
+    nameRow, questionRow, strongRow, wordsRow, withoutRow,
+    h("fieldset", {}, h("legend", {}, "Sources"), ...feeds.map((f) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: follow.has(f.id), onchange: (e) => { e.target.checked ? follow.add(f.id) : follow.delete(f.id); } }), `${f.title}`, h("span", { class: "muted" }, f.topic)))),
+    extra));
+  const problem = h("span", { class: "bad", role: "alert" });
+  box.firstChild.append(h("div", { class: "foot" }, r ? h("button", { type: "button", class: "link", onclick: act(async (e) => {
+    const b = e.currentTarget;
+    if (!b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Remove this radar and its findings?"; return; }
+    await post(`news/radars/${r.id}/remove`); radarOn = "all"; box.close(); await done();
+  }) }, "Remove radar") : h("span"), problem, save));
+  box.addEventListener("close", () => box.remove());
+  document.body.append(box);
+  box.showModal();
+  name.focus();
 }
 
 // ---------- saved ----------
@@ -575,7 +691,7 @@ async function sourcesView(root) {
   }) }, url, topic, h("datalist", { id: "topics" }, ...topics.map((t) => h("option", { value: t }))), go);
   const rows = feeds.map((f) => h("tr", { class: f.enabled ? "" : "off" },
     h("td", {}, h("input", { type: "checkbox", checked: f.enabled, "aria-label": "Follow " + f.title, onchange: act(async (e) => { await put("news/feeds/" + f.id, { enabled: e.target.checked }); await again(); }) })),
-    h("td", {}, h("strong", {}, f.title), f.lastError && f.enabled ? h("div", { class: "bad" }, f.lastError) : null),
+    h("td", {}, h("strong", {}, f.title), f.radarOnly ? h("span", { class: "muted" }, " for radars only") : null, f.lastError && f.enabled ? h("div", { class: "bad" }, f.lastError) : null),
     h("td", {}, h("input", { type: "text", list: "topics", value: f.topic, "aria-label": "Topic of " + f.title, onchange: act(async (e) => { await put("news/feeds/" + f.id, { topic: e.target.value.trim() }); note("Topic changed."); }) })),
     h("td", { class: "num" }, f.recent), h("td", { class: "wide muted" }, f.lastOK ? ago(f.lastOK) : "not yet")));
   const words = h("input", { type: "text", placeholder: "Words to watch, separated by commas", "aria-label": "Words to watch" }), name = h("input", { type: "text", placeholder: "Name (optional)", "aria-label": "Name of the watch" });

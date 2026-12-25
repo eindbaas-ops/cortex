@@ -31,6 +31,10 @@ public struct ParsedItem: Equatable, Sendable {
     public var author = ""
     public var image = ""
     public var published: Date?
+    /// When it closes, for tenders.
+    public var deadline: Date?
+    /// The case a tender notice belongs to; a correction has the same one as the notice it corrects.
+    public var reference = ""
     public init() {}
 }
 
@@ -47,6 +51,10 @@ public enum FeedKind: String, Sendable, CaseIterable {
     case page
     /// OpenRouter's public model list: every model that appears in it is a release.
     case models
+    /// TenderNed's public list of notices, with their closing dates.
+    case tenders
+    /// A company's public job board on Ashby.
+    case jobs
 }
 
 public enum FeedReader {
@@ -61,6 +69,8 @@ public enum FeedReader {
         case .feed: feed = try XMLFeed.parse(data)
         case .page: feed = page(HTMLText.decode(data, contentType: contentType), url: url)
         case .models: feed = try models(data)
+        case .tenders: feed = try tenders(data)
+        case .jobs: feed = try jobs(data, url: url)
         }
         feed.items = feed.items.compactMap { i in
             var i = i
@@ -111,9 +121,12 @@ public enum FeedReader {
             // The heading's own link when there is one; a card also links to its category.
             let own = HTMLText.matches(headed, c[1]).first
             // A card can carry a section label as its first heading; the longest one is the headline.
-            guard let h = HTMLText.matches(heading, own?[0] ?? c[1]).map({ HTMLText.plain($0[1]) }).max(by: { $0.count < $1.count }) else { continue }
+            // Without a heading, the link with the most words is the headline.
+            let titles = HTMLText.matches(heading, own?[0] ?? c[1]).isEmpty ? HTMLText.matches(linked, c[1]) : HTMLText.matches(heading, own?[0] ?? c[1])
+            guard let best = titles.max(by: { HTMLText.plain($0[1]).count < HTMLText.plain($1[1]).count }) else { continue }
+            let h = HTMLText.plain(best[1])
             let hrefs = HTMLText.matches(link, c[1]).compactMap { HTMLText.attribute("href", in: $0[0]) }
-            i.url = own.flatMap { HTMLText.attribute("href", in: $0[1]) } ?? hrefs.last ?? ""
+            i.url = own.flatMap { HTMLText.attribute("href", in: $0[1]) } ?? (best[0].hasPrefix("<a") ? HTMLText.attribute("href", in: best[0]) : nil) ?? hrefs.last ?? ""
             i.title = h
             i.summary = HTMLText.matches(para, c[1]).map { HTMLText.plain($0[1]) }.max { $0.count < $1.count } ?? ""
             if let t = HTMLText.matches(time, c[1]).first {
@@ -122,7 +135,99 @@ public enum FeedReader {
             i.image = firstImage(c[1])
             if !i.url.isEmpty, seen.insert(i.url).inserted { items.append(i) }
         }
+        if items.isEmpty { items = listings(html) }
         return ParsedFeed(title: ReadableArticle(html: html, url: url).title, items: items)
+    }
+
+    private static let linked = HTMLText.regex(#"<a\b[^>]*>((?:(?!</a).)*)</a\s*>"#)
+    private static let entry = HTMLText.regex(#"<h[2-6]\b[^>]*>((?:(?!</h[2-6]).)*?)(<a\b[^>]*>)((?:(?!</a).)*)</a\s*>(?:(?!</h[2-6]).)*</h[2-6]\s*>((?:(?!<h[1-6]\b).){0,2500})"#)
+    private static let numbered = HTMLText.regex(#"/\d{3,}(/|$)"#)
+    private static let dutchDate = HTMLText.regex(#"\b(\d{1,2}) (januari|februari|maart|april|mei|juni|juli|augustus|september|oktober|november|december) (\d{4})\b"#)
+
+    /// Pages that list things for sale: headings that link to a numbered entry, each followed by its details.
+    private static func listings(_ html: String) -> [ParsedItem] {
+        var items: [ParsedItem] = [], seen = Set<String>()
+        for m in HTMLText.matches(entry, html) {
+            guard let href = HTMLText.attribute("href", in: m[2]), !HTMLText.matches(numbered, href).isEmpty, seen.insert(href).inserted else { continue }
+            var i = ParsedItem()
+            i.url = href
+            i.title = HTMLText.plain(m[3])
+            i.summary = HTMLText.plain(m[4].replacingOccurrences(of: "</li>", with: " · </li>").replacingOccurrences(of: "</span>", with: " </span>"))
+            if let d = HTMLText.matches(dutchDate, i.summary).first {
+                let months = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"]
+                let day = [(months.firstIndex(of: d[2].lowercased()) ?? 0) + 1, Int(d[1]) ?? 1].map { $0 < 10 ? "0\($0)" : "\($0)" }
+                i.published = FeedDate.parse(([d[3]] + day).joined(separator: "-"))
+            }
+            items.append(i)
+        }
+        return items
+    }
+
+    // MARK: Tenders and jobs
+
+    static func tenders(_ data: Data) throws -> ParsedFeed {
+        struct List: Decodable { var content: [Notice] }
+        struct Term: Decodable { var code: String?; var omschrijving: String? }
+        struct Link: Decodable { var href: String }
+        struct Notice: Decodable {
+            var publicatieId: String, publicatieDatum: String, aanbestedingNaam: String
+            var opdrachtgeverNaam: String?, sluitingsDatum: String?, opdrachtBeschrijving: String?, kenmerk: Int?
+            var typePublicatie: Term?, procedure: Term?, typeOpdracht: Term?, link: Link?
+        }
+        guard let list = try? JSONDecoder().decode(List.self, from: data) else { throw Problem.unreadable }
+        // Awards, changes to running contracts and early endings are not open to anyone.
+        let open: Set<String> = ["AAO", "MAC", "VAK", "REC"]
+        let local = DateFormatter()
+        local.locale = Locale(identifier: "en_US_POSIX")
+        local.timeZone = TimeZone(identifier: "Europe/Amsterdam")
+        local.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        var seen = Set<Int>()
+        return ParsedFeed(title: "TenderNed", items: list.content.compactMap { n in
+            guard open.contains(n.typePublicatie?.code ?? ""), n.kenmerk.map({ seen.insert($0).inserted }) ?? true else { return nil }
+            var i = ParsedItem()
+            i.url = n.link?.href ?? "https://www.tenderned.nl/aankondigingen/overzicht/" + n.publicatieId
+            i.title = n.aanbestedingNaam
+            i.author = n.opdrachtgeverNaam ?? ""
+            i.published = FeedDate.parse(n.publicatieDatum)
+            i.reference = n.kenmerk.map { "tenderned:\($0)" } ?? ""
+            i.deadline = n.sluitingsDatum.flatMap(local.date)
+            i.summary = [n.opdrachtgeverNaam, n.typePublicatie?.omschrijving, n.typeOpdracht?.omschrijving].compactMap { $0 }.joined(separator: " · ")
+                + ". " + (n.opdrachtBeschrijving ?? "")
+            return i
+        })
+    }
+
+    /// The board behind an address such as jobs.ashbyhq.com/n8n.
+    static func jobBoard(_ url: URL) -> (url: URL, name: String)? {
+        guard url.host?.lowercased() == "jobs.ashbyhq.com", let name = url.pathComponents.dropFirst().first,
+              let api = URL(string: "https://api.ashbyhq.com/posting-api/job-board/\(name)?includeCompensation=true") else { return nil }
+        return (api, name)
+    }
+
+    static func jobs(_ data: Data, url: URL) throws -> ParsedFeed {
+        struct Board: Decodable { var jobs: [Job] }
+        struct Place: Decodable { var location: String? }
+        struct Pay: Decodable { var compensationTierSummary: String? }
+        struct Job: Decodable {
+            var title: String, jobUrl: String
+            var location: String?, isRemote: Bool?, isListed: Bool?, publishedAt: String?, descriptionPlain: String?
+            var secondaryLocations: [Place]?, compensation: Pay?
+        }
+        guard let board = try? JSONDecoder().decode(Board.self, from: data) else { throw Problem.unreadable }
+        let name = url.lastPathComponent
+        return ParsedFeed(title: name + " jobs", items: board.jobs.filter { $0.isListed != false }.map { j in
+            var i = ParsedItem()
+            i.url = j.jobUrl
+            i.title = j.title
+            i.author = name
+            i.published = j.publishedAt.flatMap(FeedDate.parse)
+            let places = ([j.location] + (j.secondaryLocations ?? []).map(\.location)).compactMap { $0 }
+            // The Netherlands is named first when it is among many countries, so it survives the cut below.
+            let sorted = places.filter { $0.contains("Netherlands") || $0.contains("Amsterdam") } + places.filter { !$0.contains("Netherlands") && !$0.contains("Amsterdam") }
+            i.summary = [j.isRemote == true ? "Remote" : nil, sorted.prefix(5).joined(separator: ", ") + (sorted.count > 5 ? " and \(sorted.count - 5) more" : ""),
+                         j.compensation?.compensationTierSummary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") + ". " + (j.descriptionPlain ?? "")
+            return i
+        })
     }
 
     /// Feeds a page announces in its head, for when someone adds a site's address instead of its feed.

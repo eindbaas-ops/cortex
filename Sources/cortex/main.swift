@@ -1,6 +1,7 @@
 // `cortex` — command-line access to the same database the app uses.
 // It is the integration surface for shell scripts and AI agents; the contract is in docs/AGENTS.md.
 import CortexDomain
+import CortexNews
 import CortexMarkdown
 import CortexPublish
 import CortexServer
@@ -56,6 +57,7 @@ Output
   receipts <manuscript-id>                 Convergency receipts that confirmed each published revision
 Web Composer (authenticated local API; see docs/API.md)
   serve [--port 4310] [--allow-host host:port]   Run the API and the web Composer on 127.0.0.1
+  radars [list] | radars import <file.json>   What each radar has waiting; bring in radars and findings (docs/API.md, "Radars")
   composer link [--view hub] [--mode m] [--text t] [--open id] [--article id]   A Composer URL with a one-time pairing code
   composer sessions | composer revoke <id|all>     Paired browsers
 
@@ -570,6 +572,23 @@ do {
         print("CORTEX API and web Composer on http://127.0.0.1:\(port)/composer/")
         print("Pair a browser (link valid 5 minutes, once): \(try ComposerLinks.url(store: store))")
         dispatchMain()
+
+    case "radars":
+        // Findings come in undecided, so this is open to agents: only you accept or dismiss them.
+        let news = try NewsStore(path: NewsStore.path(besideDatabase: try RecordStore.defaultPath()))
+        switch rest.first ?? "list" {
+        case "import":
+            guard rest.count > 1 else { fail("usage: cortex radars import <file.json>") }
+            let r = try news.importRadars(try Data(contentsOf: URL(fileURLWithPath: (rest[1] as NSString).expandingTildeInPath)))
+            print("\(r.radars) radars, \(r.findings) findings, \(r.newFeeds.count) new sources. New sources are read at the next refresh.")
+        case "list":
+            let signals = try news.signals()
+            for r in try news.radars() {
+                print("\(r.name): \(signals.filter { $0.radar == r.id && $0.state == .new }.count) to look at, \(r.feeds.count) sources")
+            }
+        default:
+            fail("usage: cortex radars list|import <file.json>")
+        }
 
     case "composer":
         switch rest.first ?? "link" {

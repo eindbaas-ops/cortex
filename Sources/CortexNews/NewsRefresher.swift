@@ -44,6 +44,7 @@ public final class NewsRefresher: @unchecked Sendable {
         }
         group.notify(queue: queue) { [weak self] in
             try? self?.store.prune()
+            try? self?.store.scanRadars()
             self?.pruneImages()
             try? self?.store.finishRefresh()
             completion?()
@@ -52,7 +53,7 @@ public final class NewsRefresher: @unchecked Sendable {
 
     /// Checks one feed (used when it has just been added).
     public func check(feedID: String) {
-        queue.async { if let f = try? self.store.feeds().first(where: { $0.id == feedID }) { self.check(f) {} } }
+        queue.async { if let f = try? self.store.feeds().first(where: { $0.id == feedID }) { self.check(f) { self.queue.async { try? self.store.scanRadars() } } } }
     }
 
     private func check(_ f: Feed, done: @escaping @Sendable () -> Void) {
@@ -82,6 +83,16 @@ public final class NewsRefresher: @unchecked Sendable {
 
     /// Works out what an address offers: a feed, a page that names its feed, or a page with article cards.
     public func discover(_ url: URL, completion: @escaping @Sendable (Result<Found, FetchProblem>) -> Void) {
+        if let board = FeedReader.jobBoard(url) {
+            return fetcher.get(board.url) { r in
+                switch r {
+                case .failure(let e): completion(.failure(e))
+                case .success(let f):
+                    completion((try? FeedReader.parse(f.data, kind: .jobs, url: f.url)).map { _ in .success(Found(url: board.url.absoluteString, title: board.name + " jobs", kind: .jobs)) }
+                        ?? .failure(.failed("That job board has no open jobs that can be read.")))
+                }
+            }
+        }
         fetcher.get(url) { [weak self] result in
             switch result {
             case .failure(let e): completion(.failure(e))
@@ -113,7 +124,7 @@ public final class NewsRefresher: @unchecked Sendable {
     }
 
     /// Finds the feed behind an address and adds it; the outcome is reported back on `completion`.
-    public func add(_ url: URL, topic: String, completion: @escaping @Sendable (Result<String, FetchProblem>) -> Void) {
+    public func add(_ url: URL, topic: String, radarOnly: Bool = false, completion: @escaping @Sendable (Result<String, FetchProblem>) -> Void) {
         discover(url) { [weak self] r in
             guard let self else { return }
             self.queue.async {
@@ -121,7 +132,7 @@ public final class NewsRefresher: @unchecked Sendable {
                 case .failure(let e): completion(.failure(e))
                 case .success(let f):
                     let title = f.title.isEmpty ? (url.host ?? f.url) : String(f.title.prefix(80))
-                    guard let id = try? self.store.add(url: f.url, title: title, topic: topic, kind: f.kind) else {
+                    guard let id = try? self.store.add(url: f.url, title: title, topic: topic, kind: f.kind, radarOnly: radarOnly) else {
                         return completion(.failure(.failed("The feed could not be saved.")))
                     }
                     if let feed = try? self.store.feeds().first(where: { $0.id == id }) { self.check(feed) { completion(.success(id)) } }

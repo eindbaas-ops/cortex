@@ -109,10 +109,36 @@ size limit. Pages are reduced to plain text; pictures are recognised by their by
 | `GET news/feeds`, `PUT news/feeds/:id` `{title, topic, enabled}` | Sources |
 | `POST news/feeds` `{url, topic}` → `{job}`, `GET news/feeds/jobs/:job` | Add a site: its feed is looked up, else its news page is read |
 | `POST news/watches` `{name, words}`, `POST news/watches/:id/remove` | Words to watch for |
+| `GET news/radars` | Radars, all their findings (most relevant and urgent first), sources, and when they were read |
+| `POST news/radars`, `PUT news/radars/:id` `{name, question, strong, words, without, places, feeds}` | Make or change a radar. Undecided live findings are looked up again |
+| `POST news/radars/:id/remove` | Remove a radar with its findings; records made from them stay |
+| `POST news/feeds` `{url, radar}` | Add a source for one radar only. Also takes a `jobs.ashbyhq.com` board |
+| `POST news/signals/:id/accept` `{kind}` | `research` makes a Market Research record, `opportunity` an Opportunity (a Tender when it comes from TenderNed) |
+| `POST news/signals/:id/dismiss` \| `restore` | Put a finding aside, or back |
 | `GET news/channels/:manuscript`, `PUT news/channels/:manuscript/:channel` `{text}` | Texts per channel. An empty text goes back to the prepared one. Sending is done in the app's Publications screen, after approval |
 
 Errors are `{"error": "…"}` with a fitting status: 400 bad input, 401 not signed in, 403 cross-origin,
 404 unknown, 409 version conflict, 421 unknown host, 422 refused by the store or the workflow.
+
+
+### Radars
+
+A radar is a standing question with its own words and sources. One of its `strong` words is enough for a match, of the other
+`words` it takes two, and anything with a word from `without` is left out. Words match whole; `informatiebeheer*` also finds
+longer ones. Sources added for a radar stay out of the News stream. A TenderNed correction moves the closing date of the
+finding it belongs to.
+
+`cortex radars import <file.json>` brings in radars and researched findings; importing again updates them and keeps your decisions:
+
+```json
+{"radars": [{"id": "tender", "name": "Tender", "question": "…", "strong": ["iPaaS"], "words": ["software", "data"], "without": [],
+  "feeds": [{"url": "https://…", "title": "…", "kind": "feed"}], "topics": [], "places": [{"title": "…", "url": "https://…"}],
+  "findings": [{"url": "https://…", "title": "…", "why": "…", "next": "…", "uncertain": "…", "deadline": "2027-01-29",
+                "published": "2026-12-18", "source": "…", "reference": "tenderned:123456"}]}]}
+```
+
+Source kinds: `feed`, `page`, `models`, `tenders` (TenderNed's public list) and `jobs` (Ashby). `topics` follows News sources by topic.
+Findings stay undecided until someone accepts or dismisses them in the hub.
 
 ## Moving to a hosted API
 

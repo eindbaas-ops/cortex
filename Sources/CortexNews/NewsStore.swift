@@ -14,6 +14,8 @@ public struct Feed: Codable, Hashable, Sendable, Identifiable {
     public var lastError: String
     /// Items this feed brought in during the last seven days.
     public var recent: Int
+    /// Read for a radar only; its items stay out of the News stream.
+    public var radarOnly: Bool
 }
 
 public struct NewsItem: Codable, Hashable, Sendable, Identifiable {
@@ -73,6 +75,7 @@ public final class NewsStore {
         );
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value REAL NOT NULL);
         """)
+        try migrateRadars()
         if try db.query("SELECT 1 FROM meta WHERE key = 'seeded'").isEmpty {
             for f in Self.starters { try add(url: f.0, title: f.1, topic: f.2, kind: f.3) }
             try db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('seeded', 1)")
@@ -118,10 +121,12 @@ public final class NewsStore {
         c.fragment = nil
         c.host = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
         c.scheme = "https"
-        let tracking: Set<String> = ["fbclid", "gclid", "mc_cid", "mc_eid", "igshid", "ref", "ref_src", "cmpid", "at_medium", "at_campaign"]
+        let tracking: Set<String> = ["fbclid", "gclid", "mc_cid", "mc_eid", "igshid", "ref", "ref_src", "cmpid", "rss", "at_medium", "at_campaign"]
         let kept = (c.queryItems ?? []).filter { !$0.name.lowercased().hasPrefix("utm_") && !tracking.contains($0.name.lowercased()) }
         c.queryItems = kept.isEmpty ? nil : kept
         while c.path.hasSuffix("/") { c.path.removeLast() }
+        // arXiv names every revision of a paper separately.
+        if c.host == "arxiv.org", let v = c.path.range(of: #"v\d+$"#, options: .regularExpression) { c.path.removeSubrange(v) }
         return c.string ?? url
     }
 
@@ -141,15 +146,15 @@ public final class NewsStore {
         """, [.double(since)]).map { r in
             Feed(id: r["id"]?.string ?? "", url: r["url"]?.string ?? "", title: r["title"]?.string ?? "", topic: r["topic"]?.string ?? "",
                  kind: r["kind"]?.string ?? "feed", enabled: r["enabled"]?.int == 1, lastChecked: Self.date(r["last_checked"]),
-                 lastOK: Self.date(r["last_ok"]), lastError: r["last_error"]?.string ?? "", recent: r["recent"]?.int ?? 0)
+                 lastOK: Self.date(r["last_ok"]), lastError: r["last_error"]?.string ?? "", recent: r["recent"]?.int ?? 0, radarOnly: r["radar_only"]?.int == 1)
         }
     }
 
     @discardableResult
-    public func add(url: String, title: String, topic: String, kind: FeedKind) throws -> String {
+    public func add(url: String, title: String, topic: String, kind: FeedKind, radarOnly: Bool = false) throws -> String {
         let id = Self.id(for: url)
-        try db.execute("INSERT OR IGNORE INTO feeds (id, url, title, topic, kind) VALUES (?,?,?,?,?)",
-                       [.text(id), .text(url), .text(title), .text(topic), .text(kind.rawValue)])
+        try db.execute("INSERT OR IGNORE INTO feeds (id, url, title, topic, kind, radar_only) VALUES (?,?,?,?,?,?)",
+                       [.text(id), .text(url), .text(title), .text(topic), .text(kind.rawValue), .int(radarOnly ? 1 : 0)])
         return id
     }
 
@@ -197,10 +202,11 @@ public final class NewsStore {
                     $0.feedID != feedID && abs($0.published - when.timeIntervalSince1970) < 3 * 86_400 && Self.sameStory($0.words, words)
                 }?.story ?? id
                 try db.execute("""
-                INSERT OR IGNORE INTO items (id, feed_id, url, title, summary, author, image, published, fetched, story)
-                VALUES (?,?,?,?,?,?,?,?,?,?)
+                INSERT OR IGNORE INTO items (id, feed_id, url, title, summary, author, image, published, fetched, story, deadline, reference)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                 """, [.text(id), .text(feedID), .text(i.url), .text(i.title), .text(i.summary), .text(i.author), .text(i.image),
-                      .double(when.timeIntervalSince1970), .double(now.timeIntervalSince1970), .text(story)])
+                      .double(when.timeIntervalSince1970), .double(now.timeIntervalSince1970), .text(story),
+                      i.deadline.map { .double($0.timeIntervalSince1970) } ?? .null, .text(i.reference)])
                 if db.changes > 0 {
                     added += 1
                     headlines.append(Headline(id: id, feedID: feedID, story: story, published: when.timeIntervalSince1970, words: words))
@@ -243,7 +249,7 @@ public final class NewsStore {
 
     /// The stream, newest first: items of feeds that are switched on.
     public func items(limit: Int = 1500, now: Date = Date()) throws -> [NewsItem] {
-        try db.query(Self.columns + " WHERE i.hidden = 0 AND f.enabled = 1 ORDER BY i.published DESC LIMIT ?", [.int(Int64(limit))]).map(Self.item)
+        try db.query(Self.columns + " WHERE i.hidden = 0 AND f.enabled = 1 AND f.radar_only = 0 ORDER BY i.published DESC LIMIT ?", [.int(Int64(limit))]).map(Self.item)
     }
 
     public func item(_ id: String) throws -> NewsItem? {
@@ -295,6 +301,7 @@ public final class NewsStore {
     public func prune(now: Date = Date()) throws {
         try db.execute("DELETE FROM items WHERE published < ? AND fetched < ? AND record_id IS NULL",
                        [.double(now.timeIntervalSince1970 - Self.keepDays * 86_400), .double(now.timeIntervalSince1970 - 86_400)])
+        try pruneSignals(now: now)
     }
 
     // MARK: Refresh lock
@@ -322,7 +329,7 @@ public final class NewsStore {
     }
 
     private func meta(_ k: String) throws -> Double? { try db.query("SELECT value FROM meta WHERE key = ?", [.text(k)]).first?["value"]?.double }
-    private func setMeta(_ k: String, _ v: Double) throws {
+    func setMeta(_ k: String, _ v: Double) throws {
         try db.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [.text(k), .double(v)])
     }
 

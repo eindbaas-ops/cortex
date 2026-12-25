@@ -114,6 +114,31 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .chan .acts { grid-column: 2; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .count.over { color: var(--warn); font-weight: 600; }
 
+.radarlist button { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.radarlist .link { padding: 8px 10px; }
+.radarhead { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.radarhead + p { font: 17px/1.5 var(--serif); margin: 4px 0 8px; }
+.radarhead ~ .filters { margin-top: 14px; }
+.bad { color: var(--warn); }
+.signal { border-top: 1px solid var(--line); padding: 16px 0 18px; max-width: 780px; overflow-wrap: anywhere; }
+.signal .by { font-size: 12.5px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.signal h3 { margin: 4px 0 6px; font: 600 19px/1.3 var(--serif); }
+.signal h3 button { border: 0; padding: 0; text-align: left; font: inherit; background: none; }
+.signal h3 button:hover { color: var(--accent); }
+.signal p { margin: 0 0 6px; line-height: 1.5; }
+.signal .short { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.signal .acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.due { border: 1px solid var(--line); border-radius: 99px; padding: 1px 9px; color: var(--ink); }
+.due.near { border-color: var(--warn); color: var(--warn); font-weight: 600; }
+.due.past { opacity: .6; }
+.radaredit { overflow: auto; }
+.radaredit form { display: flex; flex-direction: column; gap: 14px; }
+.radaredit label { display: grid; gap: 4px; }
+.radaredit textarea { resize: vertical; }
+.radaredit fieldset { border: 1px solid var(--line); border-radius: 7px; padding: 8px 12px; max-height: 210px; overflow: auto; }
+.radaredit .check { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
+.radaredit .check input { width: auto; }
+
 table.feeds { width: 100%; border-collapse: collapse; }
 .feeds td, .feeds th { text-align: left; padding: 8px 10px 8px 0; border-top: 1px solid var(--line); vertical-align: top; }
 .feeds th { font-weight: 500; color: var(--muted); font-size: 12px; border: 0; }

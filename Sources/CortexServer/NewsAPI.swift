@@ -53,7 +53,13 @@ extension ComposerAPI {
     }
     struct DraftOut: Encodable { var manuscript: RecordID; var source: RecordID; var existing: Bool }
 
-    private struct URLIn: Decodable { var url: String; var topic: String? }
+    struct RadarsOut: Encodable { var radars: [Radar]; var signals: [Signal]; var feeds: [Feed]; var refreshing: Bool; var refreshedAt: Date? }
+
+    private struct RadarIn: Decodable {
+        var name: String, question: String?, strong: String?, words: String?, without: String?, places: [Radar.Place]?, feeds: [String]?
+    }
+    private struct AcceptIn: Decodable { var kind: Signal.State }
+    private struct URLIn: Decodable { var url: String; var topic: String?; var radar: String? }
     private struct ItemIn: Decodable { var read: Bool?; var hidden: Bool? }
     private struct ReadIn: Decodable { var ids: [String] }
     private struct FeedIn: Decodable { var title: String?; var topic: String?; var enabled: Bool? }
@@ -171,10 +177,13 @@ extension ComposerAPI {
         case ("GET", 1, "feeds"): return .json(try news.feeds())
         case ("POST", 1, "feeds"):
             let i = try decode(URLIn.self, r), url = try webURL(i.url), net = try online(), jobs = feedJobs
+            let radar = try i.radar.map { try self.radar($0, news) }
             let job = jobs.start()
-            net.add(url, topic: String((i.topic ?? "").prefix(40))) { result in
+            net.add(url, topic: radar?.name ?? String((i.topic ?? "").prefix(40)), radarOnly: radar != nil) { result in
                 switch result {
-                case .success(let id): jobs.finish(job, .init(state: "ok", feedID: id))
+                case .success(let id):
+                    if let radar { try? news.attach(feed: id, to: radar.id) }
+                    jobs.finish(job, .init(state: "ok", feedID: id))
                 case .failure(let e): jobs.finish(job, .init(state: "failed", error: e.description))
                 }
             }
@@ -198,6 +207,34 @@ extension ComposerAPI {
             try news.removeWatch(p[1])
             return .json(try news.watches())
 
+        // Radars: standing questions, and what you decide about each finding
+        case ("GET", 1, "radars"):
+            let state = try news.refreshState()
+            return .json(RadarsOut(radars: try news.radars(), signals: try news.signals(), feeds: try news.feeds(), refreshing: state.running, refreshedAt: state.last))
+        case ("POST", 1, "radars"):
+            let new = try radar(from: try decode(RadarIn.self, r), id: UUID().uuidString.lowercased().filter { $0 != "-" })
+            try news.save(new)
+            return .json(try radar(new.id, news), status: 201)
+        case ("PUT", 2, "radars"):
+            let old = try radar(p[1], news)
+            try news.save(try radar(from: try decode(RadarIn.self, r), id: old.id, feeds: old.feeds))
+            return .json(try radar(old.id, news))
+        case ("POST", 3, "radars") where p[2] == "remove":
+            try news.removeRadar(try radar(p[1], news).id)
+            return .json(["ok": "true"])
+        case ("POST", 3, "signals") where p[2] == "accept":
+            guard let s = try news.signal(p[1]) else { throw Self.notFound("That finding is gone") }
+            let kind = try decode(AcceptIn.self, r).kind
+            guard kind == .research || kind == .opportunity else { throw Self.bad("Accept a finding as research or as an opportunity") }
+            let rec = try accept(s, as: kind, radar: try radar(s.radar, news))
+            try news.decide(s.id, kind, recordID: rec.id)
+            return .json(try news.signal(s.id), status: 201)
+        case ("POST", 3, "signals") where p[2] == "dismiss" || p[2] == "restore":
+            guard let s = try news.signal(p[1]) else { throw Self.notFound("That finding is gone") }
+            guard s.recordID == nil else { throw APIError(status: 422, message: "This finding is already a record in CORTEX. Change it there.") }
+            try news.decide(s.id, p[2] == "dismiss" ? .dismissed : .new)
+            return .json(try news.signal(s.id))
+
         // Channel texts: written here, sent from the app's Publications screen once the piece is approved.
         case ("GET", 2, "channels"):
             guard let m = try store.record(p[1]), m.kind == .manuscript else { throw Self.notFound("Not a manuscript") }
@@ -210,6 +247,39 @@ extension ComposerAPI {
         default:
             throw Self.notFound("No such route")
         }
+    }
+
+    private func radar(_ id: String, _ news: NewsStore) throws -> Radar {
+        guard let r = try news.radars().first(where: { $0.id == id }) else { throw Self.notFound("That radar is gone") }
+        return r
+    }
+
+    private func radar(from i: RadarIn, id: String, feeds: [String] = []) throws -> Radar {
+        func list(_ s: String?) -> String {
+            (s ?? "").split(whereSeparator: { ",\n".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ", ")
+        }
+        let name = i.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw Self.bad("Give the radar a name") }
+        return Radar(id: id, name: String(name.prefix(60)), question: i.question ?? "", strong: list(i.strong), words: list(i.words), without: list(i.without),
+                     places: (i.places ?? []).filter { URL(string: $0.url).map(NewsFetcher.isPublic) ?? false }, feeds: i.feeds ?? feeds)
+    }
+
+    /// Makes the record a finding becomes. A tender becomes a Tender; the same page is never recorded twice.
+    private func accept(_ s: Signal, as kind: Signal.State, radar: Radar) throws -> Record {
+        if let id = s.recordID, let r = try store.record(id), r.status != "Archived" { return r }
+        let tender = kind == .opportunity && Self.host(s.url) == "tenderned.nl"
+        let wanted: RecordKind = kind == .research ? .research : tender ? .tender : .opportunity
+        if let r = try store.records(.init(kinds: [wanted])).first(where: {
+            $0.status != "Archived" && NewsStore.canonical($0.fields["url"] ?? "") == NewsStore.canonical(s.url)
+        }) { return r }
+        var parts = [s.why.isEmpty ? s.summary : s.why]
+        if !s.next.isEmpty { parts.append("**Next step:** " + s.next) }
+        if !s.uncertain.isEmpty { parts.append("**Not certain:** " + s.uncertain) }
+        var r = Record(kind: wanted, title: s.title, body: parts.filter { !$0.isEmpty }.joined(separator: "\n\n"), fields: ["url": s.url], tags: [radar.name])
+        if !tender { r.fields["source"] = s.source }
+        r.dueDate = s.deadline
+        r.origin = "composer"
+        return try store.save(r)
     }
 
     struct ChannelOut: Encodable { var id: String, title: String, limit: Int?, text: String, edited: Bool }

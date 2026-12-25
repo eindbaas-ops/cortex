@@ -41,7 +41,7 @@ let package = Package(
                                          "CortexCanvas", "CortexNews", "CortexServer"]),
         .executableTarget(name: "cortex",
                           dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown", "CortexWriting", "CortexPublish",
-                                         "CortexServer"]),
+                                         "CortexNews", "CortexServer"]),
         .executableTarget(name: "CortexSelfTest",
                           dependencies: ["CortexDomain", "CortexStore", "CortexMarkdown", "CortexWriting", "CortexPublish",
                                          "CortexCanvas", "CortexNews", "CortexServer"]),
