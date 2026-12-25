@@ -1,5 +1,6 @@
 import { LinkArticle } from "./LinkArticle";
 import { WritingPage } from "./Writing";
+import { PiecesPage } from "./Pieces";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, getActor, setActor, type Registry } from "./api";
 import { Home } from "./Home";
@@ -43,6 +44,7 @@ export function App() {
           <a className="brand" href="#/" title="Home">{session.product_name}</a>
           <div id="crumbs" className="crumbs" />
           {session.writing && <a className={`btn btn-sm btn-ghost ${route.page === "writing" ? "on" : ""}`} href="#/writing" title="Your pieces from Composer to Convergency">Writing</a>}
+          {session.composer && <a className={`btn btn-sm btn-ghost ${route.page === "pieces" ? "on" : ""}`} href="#/pieces" title="Edit and publish on Convergency">Pieces</a>}
           <a className={`btn btn-sm btn-ghost ${route.page === "library" ? "on" : ""}`} href="#/library" title="Every model across your workspaces">Model library</a>
           <button className="search-trigger" onClick={() => setPaletteOpen(true)} aria-label="Search">
             <span>Search title, ID or column</span><Kbd>⌘K</Kbd>
@@ -76,7 +78,7 @@ export function App() {
           )}
         </header>
         <main className="main">
-          {route.page === "home" ? <Home key={session.actor.handle} /> : route.page === "library" ? <LibraryPage key={session.actor.handle} /> : route.page === "writing" ? <WritingPage key={session.actor.handle} /> : route.page === "link-article" ? <LinkArticle key={route.params.toString()} params={route.params} /> : <ProjectPage key={route.projectId + session.actor.handle} route={route} />}
+          {route.page === "home" ? <Home key={session.actor.handle} /> : route.page === "library" ? <LibraryPage key={session.actor.handle} /> : route.page === "writing" ? <WritingPage key={session.actor.handle} /> : route.page === "pieces" && session.composer ? <PiecesPage /> : route.page === "pieces" ? <Home key={session.actor.handle} /> : route.page === "link-article" ? <LinkArticle key={route.params.toString()} params={route.params} /> : <ProjectPage key={route.projectId + session.actor.handle} route={route} />}
         </main>
         {paletteOpen && <Palette onClose={() => setPaletteOpen(false)} projectId={route.page === "project" ? route.projectId : undefined} />}
         {toasts}

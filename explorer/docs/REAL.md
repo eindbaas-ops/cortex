@@ -102,3 +102,10 @@ Connect it to Claude Code:
 ```
 claude mcp add --scope user ontology-explorer -- /path/to/explorer/scripts/explorer mcp --write claude-agent
 ```
+
+## Pieces (editing and publishing on Convergency)
+
+`#/pieces` shows Composer's Pieces page in a frame, for the owner only. Editing and publishing happen in Composer;
+CORTEX holds the desk's key. The browser keeps the two apart: the Explorer cannot read the text and stores nothing.
+It needs CORTEX running, a browser that was paired with Composer once, and the Explorer on `127.0.0.1:8790`, the only
+address Composer lets itself be framed by. `EXPLORER_COMPOSER_URL` changes where Composer is looked for.

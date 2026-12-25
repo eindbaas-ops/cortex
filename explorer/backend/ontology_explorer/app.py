@@ -182,6 +182,8 @@ def session(handle: str = Depends(with_actor)):
     from .writing import enabled as writing_enabled
     return {"actor": actor, "users": users, "product_name": settings.product_name, "owner": settings.owner or None,
             "practising": bool(me and me["simulated"]), "llm": llm.status(), "writing": writing_enabled(),
+            # Pieces: only for the owner of this machine, never for a practice persona.
+            "composer": settings.composer if settings.owner and not (me and me["simulated"]) else None,
             "integrations": settings.integrations(), "bind": "127.0.0.1"}
 
 
