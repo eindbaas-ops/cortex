@@ -462,8 +462,9 @@ tr.clickable { cursor: pointer; }
   .tiles { grid-template-columns: 1fr !important; }
 }
 @media (max-width: 520px) {
+  .topbar { gap: 2px; padding: 0 8px; } .topbar .btn { padding-left: 5px; padding-right: 5px; font-size: 12px; } .topbar .brand { font-size: 13px; }
   .topbar .crumbs, .topbar .actor { display: none; }
-  .topbar .search-trigger { flex: 0 0 auto; min-width: 0; padding: 4px 8px; }
+  .topbar .search-trigger { flex: 0 0 auto; min-width: 0; padding: 4px 2px; }
   .topbar .integrations summary { font-size: 0; } .topbar .integrations summary .dot { font-size: 12px; }
 }
 
