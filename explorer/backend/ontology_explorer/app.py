@@ -18,6 +18,7 @@ from .core import ApiError
 from .db import row, rows, tx
 from .registry import registry_json, sync_registry
 from .routes_lab import router as lab_router
+from .routes_law import router as law_router
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -509,6 +510,7 @@ def remove_example(ws: str, handle: str = Depends(with_actor)):
 
 
 app.include_router(lab_router)
+app.include_router(law_router)
 
 
 # ---------------------------------------------------------------- static UI
