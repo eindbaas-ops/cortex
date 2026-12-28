@@ -220,6 +220,39 @@ def sync(say=print) -> dict:
     return {"laws": len(laws), "new_versions": new, "failed": failed}
 
 
+def reread(below: float = 0.98, say=print) -> dict:
+    """Read versions again of which too little text was kept, after the parser improved."""
+    with store.tx() as c:
+        todo = rows(c, """select e.id, e.regulation_id, e.label, e.coverage, e.loaded_at from expression e join regulation r on r.id=e.regulation_id
+                          where r.system='bwb' and e.loaded_at is not null and e.coverage < :b order by e.coverage""", b=below)
+    def one(e):
+        with store.tx() as c:
+            execute(c, "update expression set loaded_at=null where id=:i", i=e["id"])
+        try:
+            load(e["id"])
+        except Exception:  # keep what was there
+            with store.tx() as c:
+                execute(c, "update expression set loaded_at=:l where id=:i", i=e["id"], l=e["loaded_at"])
+            raise
+        tidy(e["regulation_id"])
+        with store.tx() as c:
+            return scalar(c, "select coverage from expression where id=:i", i=e["id"])
+    failed, low = [], []
+    with ThreadPoolExecutor(4) as ex:
+        for e, f in [(e, ex.submit(one, e)) for e in todo]:
+            try:
+                now = f.result()
+                if now < below:
+                    low.append(f"{e['regulation_id']} {e['label']}: {now:.3f}")
+            except Exception as x:
+                failed.append(f"{e['regulation_id']} {e['label']}: {getattr(x, 'message', None) or repr(x)}")
+    for x in low:
+        say("  still below: " + x)
+    for x in failed:
+        say("  failed: " + x)
+    return {"read_again": len(todo) - len(failed), "still_below": len(low), "failed": len(failed)}
+
+
 # ---------------------------------------------------------------- everything
 
 def current_ids(kinds: list[str], limit: int | None = None) -> tuple[int, list[str]]:
@@ -334,6 +367,8 @@ def main(argv: list[str]) -> int:
     x.add_argument("--court", default="", help="for example 'Gerechtshof Arnhem-Leeuwarden'")
     x.add_argument("--max", type=int, default=100)
     s.add_parser("sync", help="update everything that is loaded")
+    x = s.add_parser("reread", help="read versions again of which too little text was kept")
+    x.add_argument("--below", type=float, default=0.98)
     x = s.add_parser("import-all", help="load the current text of all Dutch regulations (large)")
     x.add_argument("--types", default="", help="comma-separated, for example wet,AMvB; default: every type")
     x.add_argument("--limit", type=int)
@@ -359,6 +394,8 @@ def main(argv: list[str]) -> int:
             print(import_cases(a.frm, a.to, a.subject, a.court, a.max))
         elif a.cmd == "sync":
             print(sync())
+        elif a.cmd == "reread":
+            print(reread(a.below))
         elif a.cmd == "import-all":
             kinds = [k.strip() for k in a.types.split(",") if k.strip()]
             if not a.yes:

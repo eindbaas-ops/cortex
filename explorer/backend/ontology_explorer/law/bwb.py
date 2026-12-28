@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 
+from ..core import ApiError
 from . import net, refs
 from .units import Unit, letters, squash
 
@@ -45,6 +46,8 @@ def _records(xml: bytes) -> tuple[int, list[dict]]:
     ns = lambda t: t.rsplit("}", 1)[-1]
     total, out = 0, []
     for e in root.iter():
+        if ns(e.tag) == "diagnostic":  # the service answers 200 when it rejects a query; that is not "nothing found"
+            raise ApiError(502, "source_unavailable", "The government's search service rejected the query: " + squash(" ".join(e.itertext())))
         if ns(e.tag) == "numberOfRecords":
             total = int(e.text or 0)
         if ns(e.tag) != "record":
@@ -71,7 +74,7 @@ def find_by_title(words: str, on: str, size: int = 15) -> list[dict]:
     w = re.sub(r'["\\]', " ", words).strip()
     if not w:
         return []
-    _, recs = sru(f'dcterms.title all "{w}" and overheidbwb.geldigheidsdatum={on} and overheidbwb.zichtdatum={on}', size=size)
+    _, recs = sru(f'overheidbwb.titel all "{w}" and overheidbwb.geldigheidsdatum={on} and overheidbwb.zichtdatum={on}', size=size)
     seen = {}
     for r in recs:
         seen.setdefault(r["identifier"], r)
@@ -100,7 +103,7 @@ def describe(law: str) -> dict:
 
 def _jci(doc: str) -> str:
     """jci1.3:c:BWBR0001840&hoofdstuk=5&artikel=107&lid=2&z=...&g=... -> BWBR0001840/107/2 (dates dropped)"""
-    m = re.search(r":[cv]:(?:BWB:)?(BWB[RVW]\d{7})", doc or "")
+    m = re.search(r":[cv]:(?:BWB:)?(BWB[RVW]\d{4,7})", doc or "")
     if not m:
         return ""
     q = dict(re.findall(r"&(\w+)=([^&]*)", doc))
@@ -124,19 +127,30 @@ def _inline(el, u: Unit) -> str:
 
 
 def _table(el, u: Unit) -> None:
-    for tg in el.iter("tgroup"):
-        cols = [c.get("colname") for c in tg.findall("colspec")]
-        for row in tg.iter("row"):
-            cells = [""] * max(len(cols), 1)
-            free = 0
-            for e in row.findall("entry"):
-                name = e.get("colname") or e.get("namest")
-                i = cols.index(name) if name in cols else free
-                while i >= len(cells):
-                    cells.append("")
-                cells[i] = squash(_inline(e, u))
-                free = i + 1
-            u.add_row(cells, head=any(row in list(h) for h in tg.findall("thead")))
+    """Rows become parts with cells; the title above a table and the notes below it stay ordinary text around them."""
+    if el.tag != "tgroup":
+        if el.find(".//tgroup") is None:
+            u.add(_inline(el, u))
+            return
+        u.add(el.text or "")
+        for c in el:
+            if c.tag not in SKIP:
+                _table(c, u)
+            u.add(c.tail or "")
+        return
+    cols = [c.get("colname") for c in el.findall("colspec")]
+    heads = {id(row) for h in el.findall("thead") for row in h}
+    for row in el.iter("row"):
+        cells = [""] * max(len(cols), 1)
+        free = 0
+        for e in row.findall("entry"):
+            name = e.get("colname") or e.get("namest")
+            i = cols.index(name) if name in cols else free
+            while i >= len(cells):
+                cells.append("")
+            cells[i] = squash(f"{cells[i]} {_inline(e, u)}")
+            free = i + 1
+        u.add_row(cells, head=id(row) in heads)
 
 
 def _blocks(el, u: Unit, ref: str = "", label: str = "", level: int = 0) -> None:
@@ -185,7 +199,8 @@ def _kop(el) -> tuple[str, str, str]:
     if k is None:
         return "", "", ""
     f = lambda t: squash(" ".join("".join(x.itertext()) for x in k.findall(t)))
-    return f("label"), f("nr"), f("titel")
+    # treaties carry the title in the other authentic language as a subtitle
+    return f("label"), f("nr"), " / ".join(x for x in (f("titel"), f("subtitel")) if x)
 
 
 def _unit(el, kind: str, section: str) -> Unit:
@@ -196,7 +211,8 @@ def _unit(el, kind: str, section: str) -> Unit:
     else:
         full = squash(f"{label} {nr}") or ("" if kind == "tekst" else kind.capitalize())
         number = (refs.clean_part(nr) if kind == "tekst" else squash(f"{kind} {nr}").lower()) if nr else kind
-    u = Unit(kind, number, full, title, el.get("status") or "goed", el.get("inwerking") or None, el.get("bron") or "", section)
+    u = Unit(kind, number, full, title, el.get("status") or "goed", el.get("inwerking") or None, el.get("bron") or "", section,
+             named=bool(kind == "artikel" or label or nr))
     k = el.find("kop")
     if k is not None:
         _inline(k, u)
@@ -224,7 +240,7 @@ def parse(xml: bytes) -> tuple[list[Unit], float]:
             kind = {"aanhef": "aanhef", "bijlage": "bijlage", "intitule": "opschrift", "wetsluiting": "ondertekening",
                     "regeling-sluiting": "ondertekening"}.get(el.tag, "tekst")
             u = _unit(el, kind, section)
-            if u.parts or u.heading:
+            if u.parts or u.heading or u.named and u.label:
                 units.append(u)
             return
         label, nr, title = _kop(el)
@@ -266,6 +282,6 @@ def parse(xml: bytes) -> tuple[list[Unit], float]:
             return 0
         return letters(el.text) + sum(total(c) + letters(c.tail) for c in el)
     kept = heads + sum(letters(u.body()) - sum(b.count("|") for b in [u.body()] if any("cells" in p for p in u.parts)) +
-                       (letters(u.heading) + letters(u.label) if u.kind != "tekst" else letters(u.heading)) for u in units)
+                       letters(u.heading) + (letters(u.label) if u.named else 0) for u in units)
     t = total(w)
     return units, min(1.0, kept / t) if t else 1.0

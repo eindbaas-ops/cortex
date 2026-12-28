@@ -13,6 +13,7 @@ scripts/explorer law find huurprijzen woonruimte     # official number of a Dutc
 scripts/explorer law add BWBR0014315 32019L0771
 scripts/explorer law cases --from 2026-12-01 --subject bestuursrecht --max 200
 scripts/explorer law sync                    # new versions of everything that is loaded
+scripts/explorer law reread                  # read versions again of which under 98% of the text was kept
 scripts/explorer law status
 ```
 

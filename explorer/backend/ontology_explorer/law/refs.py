@@ -21,7 +21,7 @@ from urllib.parse import quote, unquote
 
 from ..core import ApiError
 
-LAW_ID = re.compile(r"^(BWB[RVW]\d{7}|[1-9]\d{4}[A-Z]{1,2}\d{4}(?:\(\d+\))?)$")
+LAW_ID = re.compile(r"^(BWB[RVW]\d{4,7}|[1-9]\d{4}[A-Z]{1,2}\d{4}(?:\(\d+\))?)$")
 ECLI = re.compile(r"^ECLI:[A-Z]{2}:[A-Z0-9]+:\d{4}:[A-Z0-9.]+$", re.I)
 ART = r"\d+[a-z]{0,4}(?:[:.]\d+[a-z]{0,4})*"
 

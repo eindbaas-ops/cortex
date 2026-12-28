@@ -23,6 +23,7 @@ class Unit:
     section: str = ""
     parts: list[dict] = field(default_factory=list)
     refs: list[dict] = field(default_factory=list)
+    named: bool = True  # False when the source gives no name and the label is ours
 
     def add(self, text: str, ref: str = "", label: str = "", level: int = 0) -> None:
         text = squash(text)

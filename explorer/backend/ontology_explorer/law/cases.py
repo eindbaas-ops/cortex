@@ -61,7 +61,7 @@ def parse(xml: bytes) -> dict:
                     d["modified"] = v
                 elif t == "references":
                     for k, val in e.attrib.items():
-                        m = re.search(r"(BWB[RVW]\d{7})(?:.*?artikel=([^&]+))?", val)
+                        m = re.search(r"(BWB[RVW]\d{4,7})(?:.*?artikel=([^&]+))?", val)
                         c = re.search(r"\b(3\d{4}[A-Z]\d{4})\b", val)
                         if m:
                             d["meta_refs"].append((m.group(1), (m.group(2) or "").replace("%3A", ":"), v))

@@ -133,6 +133,36 @@ def test_history_diff_and_check(source):
     assert [x["status"] for x in r["results"]] == ["ok", "quote_missing", "changed", "repealed", "not_found", "quote_missing"] and r["attention"] == 5
 
 
+def test_parser_keeps_table_titles_notes_and_second_language_titles():
+    units, coverage = bwb.parse("""<toestand><wetgeving><verdrag><verdragtekst><kop><label>Bijlage</label><nr>I</nr></kop></verdragtekst>
+      <verdragtekst><kop><titel>Preambule</titel><subtitel>Preamble</subtitel></kop><al>Vooraf.</al></verdragtekst>
+      <artikel><kop><label>Artikel</label><nr>1</nr></kop><table><title>Grenswaarden<sup>1</sup> voor SO</title>
+      <tgroup cols="2"><colspec colname="a"/><colspec colname="b"/><thead><row><entry colname="a">Stof</entry><entry colname="b">Waarde</entry></row></thead>
+      <tbody><row><entry colname="a">SO</entry><entry colname="b">10</entry></row></tbody></tgroup><bron><al><sup>1</sup> Per jaar.</al></bron></table></artikel>
+      </verdrag></wetgeving></toestand>""".encode())
+    assert coverage == 1.0 and any(u.label == "Bijlage I" for u in units) and any(u.heading == "Preambule / Preamble" for u in units)
+    p = next(u for u in units if u.number == "1").parts
+    assert [x.get("text") or x["cells"] for x in p] == ["Grenswaarden1 voor SO", ["Stof", "Waarde"], ["SO", "10"], "1 Per jaar."]
+
+
+def test_older_official_numbers_are_accepted():
+    from ontology_explorer.law import refs
+    assert refs.LAW_ID.match("BWBW7972") and refs.LAW_ID.match("BWBW33099") and not refs.LAW_ID.match("BWBX33099")
+
+
+def test_a_rejected_search_is_an_error_and_not_an_empty_answer():
+    with pytest.raises(ApiError):
+        bwb._records(b"<r><diagnostics><diagnostic><uri>info:srw/diagnostic/1/16</uri></diagnostic></diagnostics></r>")
+
+
+def test_reread_repairs_versions_with_missing_text(source):
+    importer.add(LAW)
+    with importer.store.tx() as c:
+        importer.execute(c, "update expression set coverage=0.5 where regulation_id=:r and loaded_at is not null", r=LAW)
+    r = importer.reread(say=lambda s: None)
+    assert r["read_again"] >= 1 and r["still_below"] == r["failed"] == 0
+
+
 def test_half_written_compounds_are_searchable():
     from ontology_explorer.law.units import compounds
     assert "bezwaarschrift" in compounds("het indienen van een bezwaar- of beroepschrift bedraagt").split()
