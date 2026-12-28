@@ -19,6 +19,7 @@ def fresh_database():
     with psycopg.connect(f"postgresql://explorer_admin@127.0.0.1:{port}/postgres", autocommit=True) as c:
         c.execute("drop database if exists explorer_test with (force)")
         c.execute("create database explorer_test")
+        c.execute("drop database if exists explorer_test_law with (force)")
     os.environ["EXPLORER_DB_NAME"] = "explorer_test"
     os.environ["EXPLORER_CATALOG_DSN"] = f"postgresql://explorer_catalog_ro@127.0.0.1:{port}/explorer_test"
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=BACKEND, check=True)

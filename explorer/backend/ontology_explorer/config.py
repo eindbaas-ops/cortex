@@ -30,6 +30,8 @@ class Settings:
             {"key": "writing", "label": "Your writing", "enabled": False, "state": "kept out" if not writing.enabled() else "visible (read-only)",
              "note": "Your manuscripts stay in CORTEX. Set EXPLORER_WRITING=on to see their stages here; nothing is ever copied."
                      if not writing.enabled() else f"Writing reads {db} read-only; nothing is copied into the Explorer."},
+            {"key": "law", "label": "Dutch and EU law", "enabled": True, "state": "official open data",
+             "note": "Laws, versions and court decisions come from the government, EU and courts' own open-data services."},
             {"key": "github", "label": "GitHub", "enabled": False, "state": "drafts only",
              "note": "The Explorer drafts issues; you send them yourself."},
             {"key": "n8n", "label": "n8n", "enabled": flag("EXPLORER_N8N"), "state": "not connected",

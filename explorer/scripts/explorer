@@ -14,6 +14,7 @@
 #   scripts/explorer mcp [--write] [id]  MCP server on stdio as a local identity (default svc-support-agent, read-only);
 #                               --write claude-agent adds propose_object / propose_link (drafts the owner accepts)
 #   scripts/explorer grant <workspace> <identity> <viewer|editor>   give an identity (e.g. claude-agent) access
+#   scripts/explorer law <cmd>  Dutch and EU law from the official sources: starter, add, find, show, cases, sync, status
 #   scripts/explorer ingest-demo  post the n8n demo items to the local webhook (API must be running; offline)
 #
 # Everything binds to 127.0.0.1. Data lives in explorer/.data (git-ignored).
@@ -185,6 +186,10 @@ case "$cmd" in
     pg_start >/dev/null 2>&1 || true; export_env
     cd "$ROOT/backend" && exec "$PYBIN" -m ontology_explorer.lab.mcp "${@:-svc-support-agent}"
     ;;
+  law)
+    pg_start >/dev/null 2>&1 || true; export_env
+    cd "$ROOT/backend" && exec "$PYBIN" -m ontology_explorer.law.importer "$@"
+    ;;
   ingest-demo)
     PORT="${EXPLORER_PORT:-8765}"
     PID_DPS="$(curl -fsS -H 'X-Explorer-Actor: ramon' "http://127.0.0.1:$PORT/api/lab/case" | "$PYBIN" -c 'import sys,json; print(json.load(sys.stdin).get("project_id") or "")')"
@@ -196,5 +201,5 @@ case "$cmd" in
     "$0" stop || true
     rm -rf "$DATA"; echo "Deleted $DATA"
     ;;
-  *) sed -n '2,15p' "$0" ;;
+  *) sed -n '2,22p' "$0" ;;
 esac

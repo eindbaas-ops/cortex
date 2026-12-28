@@ -486,3 +486,28 @@ tr.clickable { cursor: pointer; }
 .mm-art .edge.mm-selected path { stroke: var(--accent); stroke-width: 2.5px; stroke-dasharray: none; }
 .mm-zoom { min-width: 36px; text-align: center; }
 .mm-text { flex: 1; margin: 0; overflow: auto; }
+
+/* law */
+.law-head { margin-bottom: 14px; } .law-head form { flex-basis: 240px; } .law-head h1 { margin: 0; } .law-head h1 a { color: inherit; }
+.law-shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; margin: 16px 0; }
+.law-card, .law-hit { display: flex; flex-direction: column; gap: 3px; color: var(--ink); } .law-card:hover, .law-hit:hover { border-color: var(--accent); text-decoration: none; }
+.law-card .small:last-child { margin-top: auto; }
+.law-add { margin: 18px 0; display: flex; flex-direction: column; gap: 8px; } .law-found { padding: 4px 0; border-top: 1px solid var(--line); }
+.law-results { display: grid; grid-template-columns: 3fr 2fr; gap: 24px; } .law-results section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.law mark { background: #fff1b8; color: inherit; border-radius: 2px; padding: 0 1px; }
+.law-serif { font-family: Charter, "Iowan Old Style", Georgia, serif; font-size: 15.5px; line-height: 1.6; } .law-serif.small { font-size: 13.5px; line-height: 1.45; }
+.law-reader { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 28px; align-items: start; }
+.law-toc { position: sticky; top: 0; max-height: calc(100vh - 150px); overflow: auto; border-right: 1px solid var(--line); padding-right: 10px; }
+.law-toc-head { position: sticky; top: 0; background: var(--bg); display: flex; flex-direction: column; gap: 4px; padding-bottom: 8px; }
+.law-section { font-size: 11.5px; font-weight: 600; color: var(--muted); padding: 10px 6px 2px; }
+.law-toc-item { display: flex; gap: 8px; padding: 4px 6px; border-radius: 5px; color: var(--ink-2); font-size: 12.5px; } .law-toc-item b { flex: none; min-width: 34px; }
+.law-toc-item span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
+.law-toc-item:hover { background: var(--panel); text-decoration: none; } .law-toc-item.on { background: var(--accent-soft); } .law-toc-item.gone { opacity: .55; }
+.law-article { max-width: 780px; display: flex; flex-direction: column; gap: 10px; min-width: 0; } .law-title { font-size: 21px; line-height: 1.25; } .law-title span { font-weight: 400; }
+.law-facts { gap: 4px 14px; } .law-note { background: var(--warn-soft); color: var(--warn); padding: 6px 10px; border-radius: 6px; }
+.law-text { padding: 8px 0; } .law-part { display: flex; gap: 10px; margin: 0 0 9px; } .law-no { flex: none; min-width: 18px; color: var(--muted); } .law-no:empty { display: none; } .law-part.noot { font-size: 13px; color: var(--muted); }
+.law-table { overflow-x: auto; margin: 6px 0 12px; } .law-table table { border-collapse: collapse; font: 12px/1.4 var(--font); } .law-table td { border: 1px solid var(--line); padding: 3px 6px; vertical-align: top; min-width: 28px; } .law-table .head td { background: var(--panel-2); font-weight: 600; }
+.law-links { display: flex; flex-wrap: wrap; gap: 4px 12px; } .law-place { margin-right: 10px; } .law-actions { border-top: 1px solid var(--line); padding-top: 12px; }
+.law-history { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 20px; } .law-history ol { list-style: none; margin: 0; padding: 0; } .law-history .q-item { width: 100%; text-align: left; } .law-history .q-item .muted { display: block; } .law-history .q-item.on { background: var(--accent-soft); }
+.law-pre { white-space: pre-line; } .law ins { background: var(--ok-soft); color: var(--ok); text-decoration: none; } .law del { background: var(--err-soft); color: var(--err); }
+@media (max-width: 860px) { .law-reader, .law-results, .law-history { grid-template-columns: 1fr; } .law-toc { position: static; max-height: 240px; border-right: 0; border-bottom: 1px solid var(--line); } }
