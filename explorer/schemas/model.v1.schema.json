@@ -7,7 +7,7 @@
   "properties": {
     "schema": {"const": "explorer.model/v1"},
     "project": {"type": "string"}, "id": {"type": "string", "pattern": "^MOD-[0-9]{3,}$"},
-    "kind": {"enum": ["er", "pg_schema", "process", "decision_tree", "architecture", "ontology", "taxonomy", "traceability", "n8n_workflow", "agent_workflow", "api_contract"]},
+    "kind": {"enum": ["er", "pg_schema", "process", "decision_tree", "architecture", "ontology", "taxonomy", "traceability", "n8n_workflow", "agent_workflow", "api_contract", "capability_map", "strategy_map", "data_schema"]},
     "title": {"type": "string"}, "revision": {"type": "integer", "minimum": 1}, "latest_revision": {"type": "integer"},
     "approval": {"type": "object", "required": ["approved_by", "approved_at", "content_sha256"],
       "properties": {"approved_by": {"type": ["string", "null"]}, "approved_at": {"type": "string"}, "reason": {"type": "string"},

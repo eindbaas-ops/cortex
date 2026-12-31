@@ -675,7 +675,13 @@ def case_study(pid: str, redact: bool = False, fmt: str = Query("json", alias="f
 
 @router.get("/api/library")
 def lib_catalogue(kind: str | None = None, q: str | None = None, approved_only: bool = False, handle: str = A):
-    return {"models": run(handle, library.catalogue, kind, q, approved_only), "kinds": [{"key": k, **v} for k, v in library.KINDS.items()]}
+    return {"models": run(handle, library.catalogue, kind, q, approved_only), "kinds": [{"key": k, **v} for k, v in library.KINDS.items()],
+            "categories": library.CATEGORIES, "formats": library.FORMAT_LABELS}
+
+
+@router.get("/api/library/coverage")
+def lib_coverage(handle: str = A):
+    return {"projects": run(handle, library.coverage), "categories": library.CATEGORIES}
 
 
 @router.get("/api/projects/{pid}/models")
@@ -687,6 +693,21 @@ def lib_project(pid: str, handle: str = A):
 def lib_create(pid: str, body: ModelIn, handle: str = A):
     return run(handle, library.create, pid, body.kind, body.title, body.origin, body.format, body.source_text, body.source_file,
                body.generator, body.owner, body.provenance, body.describes, body.reason)
+
+
+@router.post("/api/projects/{pid}/models/generate-missing")
+def lib_generate_missing(pid: str, handle: str = A):
+    return run(handle, library.generate_missing, pid)
+
+
+@router.post("/api/models/{mid}/editable-copy")
+def lib_copy(mid: str, handle: str = A):
+    return run(handle, library.editable_copy, mid)
+
+
+@router.get("/api/models/{mid}/diff")
+def lib_diff(mid: str, a: int, b: int, handle: str = A):
+    return run(handle, library.compare, mid, a, b)
 
 
 @router.get("/api/models/{mid}")
@@ -733,7 +754,8 @@ def lib_export(mid: str, perspective: str = "json", handle: str = A):
         return pv
     r = run(handle, f)
     if isinstance(r, dict) and "text" in r:
-        ext = {"sql": "sql", "mermaid": "mmd", "turtle": "ttl", "json": "json", "n8n_json": "json", "openapi_json": "json"}.get(r.get("format"), "txt")
+        ext = {"sql": "sql", "mermaid": "mmd", "turtle": "ttl", "json": "json", "n8n_json": "json", "openapi_json": "json",
+               "openapi_yaml": "yaml", "json_schema": "json"}.get(r.get("format"), "txt")
         name = r.get("file") or f"model.{ext}"
         return PlainTextResponse(r["text"], headers={"Content-Disposition": f'attachment; filename="{name}"'})
     return r
@@ -741,7 +763,8 @@ def lib_export(mid: str, perspective: str = "json", handle: str = A):
 
 @router.post("/api/projects/{pid}/models/import")
 def lib_import(pid: str, body: dict, handle: str = A):
-    from .model_formats import FormatError, detect
+    from .model_formats import FormatError
+    from .model_imports import detect
     text, name = str(body.get("text") or ""), str(body.get("filename") or "")
     if len(text) > 500000:
         raise ApiError(413, "too_large", "Model files up to 500 KB.")
@@ -749,8 +772,9 @@ def lib_import(pid: str, body: dict, handle: str = A):
         fmt = body.get("format") or detect(name, text)
     except FormatError as e:
         raise ApiError(422, "unrecognised", str(e))
-    kind = body.get("kind") or {"sql_ddl": "pg_schema", "mermaid_er": "er", "mermaid_flow": "process", "n8n_json": "n8n_workflow",
-                                "openapi_json": "api_contract", "json_graph": "ontology"}[fmt]
+    if fmt not in library.KIND_FOR_FORMAT:
+        raise ApiError(422, "unknown_format", f"Unknown format {fmt}.")
+    kind = body.get("kind") or library.KIND_FOR_FORMAT[fmt]
     return run(handle, library.create, pid, kind, body.get("title") or name or "Imported model", "imported", fmt, text, name,
                None, body.get("owner", ""), "", body.get("describes") or [], "Imported")
 

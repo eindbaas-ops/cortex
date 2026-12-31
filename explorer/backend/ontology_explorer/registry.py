@@ -178,8 +178,9 @@ OBJECT_TYPES: list[ObjectType] = [
     # model library
     ObjectType("library_model", "modeling", "Model", "MOD", schema({
         "kind": {"enum": ["er", "pg_schema", "process", "decision_tree", "architecture", "taxonomy", "ontology",
-                          "traceability", "n8n_workflow", "agent_workflow", "api_contract"]},
-        "format": {"enum": ["mermaid_er", "mermaid_flow", "sql_ddl", "json_graph", "n8n_json", "openapi_json", "generated"]},
+                          "traceability", "n8n_workflow", "agent_workflow", "api_contract", "capability_map", "strategy_map", "data_schema"]},
+        "format": {"enum": ["mermaid_er", "mermaid_flow", "sql_ddl", "json_graph", "n8n_json", "openapi_json", "generated",
+                            "drawio", "plantuml", "bpmn_xml", "rdf_turtle", "json_schema", "openapi_yaml"]},
         "origin": {"enum": ["authored", "generated", "imported"]},
         "source_text": BIG, "source_file": STR, "source_sha256": STR,
         "generator": {"type": "object"}, "structure": {"type": "object"},

@@ -49,6 +49,17 @@ def require_workspace(conn: Connection, actor: dict, workspace_id, write: bool =
     return role
 
 
+def may_approve(conn: Connection, actor: dict, workspace_id) -> bool:
+    """Approval is a person's act: the workspace owner, never a service identity or a practice persona."""
+    u = row(conn, "select kind, simulated from app_user where id=:i", i=actor["id"])
+    return bool(u) and u["kind"] == "person" and not u["simulated"] and role_in(conn, actor, workspace_id) == "owner"
+
+
+def require_approver(conn: Connection, actor: dict, workspace_id) -> None:
+    if not may_approve(conn, actor, workspace_id):
+        raise ApiError(403, "approver_only", "Only the owner of this workspace, a person, can approve. Agents and personas propose.")
+
+
 def audit(conn: Connection, actor: dict, workspace_id, project_id, action: str, target_kind: str, target_id,
           summary: str, reason: str = "", payload: dict | None = None) -> None:
     execute(conn, """insert into audit_event(workspace_id, project_id, actor_id, action, target_kind, target_id,

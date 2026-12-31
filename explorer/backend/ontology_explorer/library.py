@@ -11,50 +11,73 @@ permissions and typed links like everything else:
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 
 from sqlalchemy.engine import Connection
 
 from . import core
+from . import flows
 from . import model_formats as F
+from . import model_imports as I
 from .core import ApiError
 from .db import execute, jsonb, row, rows, scalar
 
+DRAWN = ["mermaid_flow", "json_graph", "drawio", "plantuml"]
 KINDS = {
-    "er": {"label": "Entity-relationship diagram", "formats": ["mermaid_er", "sql_ddl", "json_graph", "generated"], "priority": 1},
-    "pg_schema": {"label": "PostgreSQL schema", "formats": ["sql_ddl", "generated"], "priority": 1},
-    "process": {"label": "Process flow", "formats": ["mermaid_flow", "json_graph", "generated"], "priority": 2},
-    "decision_tree": {"label": "Decision tree", "formats": ["mermaid_flow", "json_graph", "generated"], "priority": 2},
-    "architecture": {"label": "Software architecture", "formats": ["mermaid_flow", "json_graph", "generated"], "priority": 3},
-    "ontology": {"label": "Ontology", "formats": ["json_graph", "generated"], "priority": 4},
-    "taxonomy": {"label": "Taxonomy", "formats": ["json_graph", "generated"], "priority": 4},
-    "traceability": {"label": "Requirements traceability", "formats": ["generated"], "priority": 5},
-    "n8n_workflow": {"label": "n8n workflow", "formats": ["n8n_json"], "priority": 6},
-    "agent_workflow": {"label": "Agent workflow", "formats": ["json_graph", "mermaid_flow"], "priority": 6},
-    "api_contract": {"label": "API contract", "formats": ["openapi_json"], "priority": 6},
+    "er": {"label": "Entity-relationship diagram", "category": "technical", "priority": 1,
+           "formats": ["mermaid_er", "sql_ddl", "json_graph", "generated", "drawio", "plantuml"]},
+    "pg_schema": {"label": "PostgreSQL schema", "category": "technical", "priority": 1, "formats": ["sql_ddl", "generated"]},
+    "process": {"label": "Process flow", "category": "operational", "priority": 2, "formats": DRAWN + ["bpmn_xml", "generated"]},
+    "decision_tree": {"label": "Decision tree", "category": "operational", "priority": 2, "formats": DRAWN + ["bpmn_xml", "generated"]},
+    "architecture": {"label": "Software architecture", "category": "architectural", "priority": 3, "formats": DRAWN + ["generated"]},
+    "ontology": {"label": "Ontology", "category": "semantic", "priority": 4, "formats": ["json_graph", "rdf_turtle", "generated"]},
+    "taxonomy": {"label": "Taxonomy", "category": "semantic", "priority": 4, "formats": ["json_graph", "rdf_turtle", "generated"]},
+    "traceability": {"label": "Requirements traceability", "category": "technical", "priority": 5, "formats": ["generated"]},
+    "n8n_workflow": {"label": "n8n workflow", "category": "operational", "priority": 6, "formats": ["n8n_json"]},
+    "agent_workflow": {"label": "Agent workflow", "category": "operational", "priority": 6, "formats": DRAWN},
+    "capability_map": {"label": "Capability map", "category": "strategic", "priority": 7, "formats": ["json_graph", "generated"]},
+    "strategy_map": {"label": "Strategy map", "category": "strategic", "priority": 7, "formats": DRAWN + ["generated"]},
+    "api_contract": {"label": "API contract", "category": "technical", "priority": 7, "formats": ["openapi_json", "openapi_yaml"]},
+    "data_schema": {"label": "JSON Schema", "category": "technical", "priority": 7, "formats": ["json_schema"]},
 }
+CATEGORIES = {"architectural": "Architectural", "strategic": "Strategic", "operational": "Operational", "semantic": "Semantic", "technical": "Technical"}
+# the kind a file becomes when the person importing it does not choose one
+KIND_FOR_FORMAT = {"sql_ddl": "pg_schema", "mermaid_er": "er", "mermaid_flow": "process", "n8n_json": "n8n_workflow", "openapi_json": "api_contract",
+                   "openapi_yaml": "api_contract", "json_graph": "ontology", "drawio": "process", "plantuml": "architecture", "bpmn_xml": "process",
+                   "rdf_turtle": "ontology", "json_schema": "data_schema"}
+FORMAT_LABELS = {"sql_ddl": "PostgreSQL DDL", "mermaid_er": "Mermaid ER", "mermaid_flow": "Mermaid flowchart", "json_graph": "JSON graph", "drawio": "draw.io",
+                 "plantuml": "PlantUML", "bpmn_xml": "BPMN 2.0", "rdf_turtle": "RDF Turtle", "n8n_json": "n8n JSON", "openapi_json": "OpenAPI JSON",
+                 "openapi_yaml": "OpenAPI YAML", "json_schema": "JSON Schema", "generated": "generated"}
+
+
 PERSPECTIVES = {
     "er": ["diagram", "table", "mermaid_er", "sql_ddl", "json"],
     "pg_schema": ["diagram", "table", "sql_ddl", "mermaid_er", "json"],
     "process": ["diagram", "steps", "table", "mermaid_flow", "json"],
     "decision_tree": ["diagram", "steps", "table", "mermaid_flow", "json"],
     "architecture": ["diagram", "matrix", "table", "mermaid_flow", "json"],
-    "ontology": ["diagram", "matrix", "table", "json"],
+    "ontology": ["diagram", "matrix", "table", "owl", "json"],
     "taxonomy": ["tree", "diagram", "table", "skos", "json"],
     "traceability": ["matrix", "diagram", "table", "json"],
     "n8n_workflow": ["diagram", "steps", "table", "original", "json"],
     "agent_workflow": ["diagram", "steps", "table", "mermaid_flow", "json"],
+    "capability_map": ["tree", "diagram", "table", "json"],
+    "strategy_map": ["diagram", "matrix", "table", "mermaid_flow", "json"],
     "api_contract": ["diagram", "table", "original", "json"],
+    "data_schema": ["diagram", "table", "original", "json"],
 }
 GENERATORS = {
     "er": "Tables and columns in this project (has column, needs data)",
     "pg_schema": "Latest schema catalogue snapshot",
-    "process": "Process objects and their steps",
+    "process": "Processes and flows, their steps and hand-overs",
     "decision_tree": "Policies, approval steps and thresholds",
     "architecture": "Services, skills, models and data they read or write",
-    "ontology": "Real-world objects and their relations",
+    "ontology": "Real-world objects and their relations, or the kinds of record in this project",
     "taxonomy": "Concepts and broader/related links",
+    "capability_map": "Flow groups and the flows in them",
+    "strategy_map": "Objectives, what serves them, rules and open questions",
     "traceability": "Features, stories, requirements, criteria, tests and implementations",
 }
 
@@ -126,22 +149,36 @@ def generate(conn: Connection, actor: dict, project_id, kind: str, generator: di
         st = from_snapshot(snap["content"])
         st["attrs"] = {"snapshot": str(snap["id"]), "snapshot_label": snap["label"], "origin": snap["origin"]}
     elif kind == "process":
-        for pr in _objs(conn, actor, pid, ["process"]):
-            steps = pr["attributes"].get("steps") or []
-            g = pr["stable_id"]
-            st["groups"].append({"id": g, "label": pr["title"]})
-            prev = f"{g}:start"
-            st["nodes"].append({"id": prev, "kind": "terminal", "label": "Start", "group": g, "attrs": {}})
-            for i, s in enumerate(steps, 1):
-                nid = f"{g}:{i}"
-                kindn = "decision" if s.strip().endswith("?") else "process"
-                st["nodes"].append({"id": nid, "kind": kindn, "label": s, "group": g, "attrs": {"object_id": str(pr["id"])}})
-                st["edges"].append({"id": f"{g}:e{i}", "source": prev, "target": nid, "kind": "flow", "label": "", "attrs": {}})
-                prev = nid
-            st["nodes"].append({"id": f"{g}:end", "kind": "terminal", "label": "End", "group": g, "attrs": {}})
-            st["edges"].append({"id": f"{g}:eend", "source": prev, "target": f"{g}:end", "kind": "flow", "label": "", "attrs": {}})
-        if not st["nodes"]:
-            raise ApiError(422, "nothing_to_generate", "No process objects with steps in this project.")
+        _generate_process(conn, actor, pid, st, (generator or {}).get("flow"))
+    elif kind == "capability_map":
+        c = _flows(conn, actor, pid)
+        for g in c["groups"]:
+            st["nodes"].append({"id": g["stable_id"], "kind": "capability", "label": g["title"],
+                                "attrs": {"object_id": str(g["id"]), "definition": g["attributes"].get("definition", "")}})
+        for fid, (o, f) in sorted(c["flows"].items(), key=lambda x: x[1][0]["stable_id"]):
+            st["nodes"].append({"id": o["stable_id"], "kind": "flow", "label": o["title"],
+                                "attrs": {"object_id": str(o["id"]), "status": o["status"], "steps": len(f["steps"]), "actor": f["actor"]}})
+            g = c["group_of"].get(fid)
+            if g:
+                st["edges"].append({"id": f"{o['stable_id']}:group", "source": o["stable_id"], "target": g["stable_id"], "kind": "broader", "label": "part of", "attrs": {}})
+        if not c["groups"]:
+            raise ApiError(422, "nothing_to_generate", "No flows that are grouped under a concept in this project.")
+    elif kind == "strategy_map":
+        os_ = _objs(conn, actor, pid, ["objective", "stakeholder", "feature", "requirement", "decision", "question"])
+        by = {o["id"]: o for o in os_}
+        lk = _links(conn, pid, ["derives_from", "requested_by", "satisfies", "informs"], by)
+        aims = [o for o in os_ if o["type_key"] == "objective"]
+        if not aims:
+            raise ApiError(422, "nothing_to_generate", "No objectives in this project. Add one, and link what serves it with 'derives from'.")
+        used = {o["id"] for o in aims} | {x for l in lk for x in (l["source_id"], l["target_id"])}
+        for o in os_:
+            if o["id"] in used:
+                st["nodes"].append({"id": o["stable_id"], "kind": o["type_key"], "label": o["title"], "group": o["type_key"],
+                                    "attrs": {"object_id": str(o["id"]), "status": o["status"]}})
+        for l in lk:
+            st["edges"].append({"id": str(l["id"]), "source": by[l["source_id"]]["stable_id"], "target": by[l["target_id"]]["stable_id"],
+                                "kind": l["type_key"], "label": l["label"], "attrs": {"style": "dotted" if l["confidence"] == "inferred" else "solid"}})
+        st["groups"] = [{"id": g, "label": g} for g in sorted({n["group"] for n in st["nodes"]})]
     elif kind == "decision_tree":
         pols = _objs(conn, actor, pid, ["policy"])
         aprs = _objs(conn, actor, pid, ["approval", "role", "evidence_req"])
@@ -197,7 +234,10 @@ def generate(conn: Connection, actor: dict, project_id, kind: str, generator: di
         if not comps:
             raise ApiError(422, "nothing_to_generate", "No services, skills or models in this project.")
     elif kind == "taxonomy":
-        cs = _objs(conn, actor, pid, ["concept"])
+        # concepts that describe a flow, and the groups that only hold flows, belong on the process and capability maps
+        c = _flows(conn, actor, pid)
+        own = set(c["flows"]) | {g["id"] for g in c["groups"]}
+        cs = [o for o in _objs(conn, actor, pid, ["concept"]) if o["id"] not in own]
         lk = _links(conn, pid, ["broader", "related"], {c["id"] for c in cs})
         names = {c["id"]: c["stable_id"] for c in cs}
         for c in cs:
@@ -211,7 +251,7 @@ def generate(conn: Connection, actor: dict, project_id, kind: str, generator: di
             st["edges"].append({"id": str(l["id"]), "source": names[l["source_id"]], "target": names[l["target_id"]], "kind": l["type_key"],
                                 "label": "broader" if l["type_key"] == "broader" else "related", "attrs": {}})
         if not cs:
-            raise ApiError(422, "nothing_to_generate", "No concepts in this project.")
+            raise ApiError(422, "nothing_to_generate", "No vocabulary concepts in this project.")
     elif kind == "ontology":
         types = ["building", "supplier", "work_order", "policy", "role", "approval", "evidence_req", "objective", "stakeholder", "process"]
         os_ = _objs(conn, actor, pid, types)
@@ -234,7 +274,21 @@ def generate(conn: Connection, actor: dict, project_id, kind: str, generator: di
                                     "label": l["label"], "attrs": {"style": "dotted" if l["confidence"] == "inferred" else "solid"}})
         st["groups"] = [{"id": g, "label": g.replace("_", " ")} for g in sorted({n.get("group") for n in st["nodes"]})]
         if not os_:
-            raise ApiError(422, "nothing_to_generate", "No real-world objects in this project.")
+            # no buildings, roles or work orders here: describe the kinds of record this project uses and how they connect
+            labels = {t["key"]: t["label"] for t in rows(conn, "select key, label from object_type")}
+            vis = core.visible_sql("o")
+            for t in rows(conn, f"""select o.type_key, count(*) as n from design_object o where o.project_id=:p and o.retired_at is null
+                                    and o.type_key <> 'library_model' and {vis} group by 1 order by 1""", p=pid, u=actor["id"]):
+                st["nodes"].append({"id": t["type_key"], "kind": "class", "label": labels.get(t["type_key"], t["type_key"]), "attrs": {"records": t["n"]}})
+            for l in rows(conn, f"""select l.type_key, lt.label, o.type_key as s, d.type_key as t, count(*) as n from design_link l
+                                    join link_type lt on lt.key=l.type_key join design_object o on o.id=l.source_id join design_object d on d.id=l.target_id
+                                    where l.project_id=:p and l.retired_at is null and o.retired_at is null and d.retired_at is null
+                                    and o.type_key <> 'library_model' and d.type_key <> 'library_model' and {vis} and {core.visible_sql('d')}
+                                    group by 1,2,3,4 order by 3,1,4""", p=pid, u=actor["id"]):
+                st["edges"].append({"id": f"{l['s']}:{l['type_key']}:{l['t']}", "source": l["s"], "target": l["t"], "kind": l["type_key"],
+                                    "label": l["label"], "attrs": {"records": l["n"]}})
+            if not st["nodes"]:
+                raise ApiError(422, "nothing_to_generate", "This project has no records yet.")
     elif kind == "traceability":
         types = ["objective", "stakeholder", "feature", "story", "requirement", "criterion", "test", "service", "skill", "decision",
                  "db_column", "db_table", "source", "policy"]
@@ -255,6 +309,79 @@ def generate(conn: Connection, actor: dict, project_id, kind: str, generator: di
     else:
         raise ApiError(422, "not_generatable", f"{KINDS.get(kind, {}).get('label', kind)} models are authored or imported, not generated.")
     return F.normalise(st) | ({"attrs": st["attrs"]} if st.get("attrs") else {})
+
+
+def _flows(conn, actor, pid) -> dict:
+    objs = _objs(conn, actor, pid, ["process", "feature", "concept"])
+    lk = rows(conn, """select l.id, l.type_key, l.source_id, l.target_id, l.confidence, l.rationale from design_link l where l.project_id=:p
+                       and l.retired_at is null and l.type_key = any(:t) order by l.created_at, l.id""",
+              p=pid, t=["classified_as", "broader", "related", "depends_on", "flows_to"])
+    return flows.collect(objs, lk) | {"links": lk}
+
+
+def _generate_process(conn, actor, pid, st: dict, only: str | None) -> None:
+    c = _flows(conn, actor, pid)
+    if not c["flows"]:
+        raise ApiError(422, "nothing_to_generate", "No flows in this project: no process with steps, feature with a scope, or concept written as 'Starts with: … Steps: …'.")
+    procs = [(o, f) for o, f in c["flows"].values() if o["type_key"] == "process" and f["steps"]]
+    if only:
+        hit = next(((o, f) for o, f in c["flows"].values() if o["stable_id"] == only), None)
+        if not hit:
+            raise ApiError(422, "nothing_to_generate", f"{only} is not a flow in this project any more.")
+        detailed = [hit]
+    else:
+        detailed = procs
+    if detailed:
+        for o, f in sorted(detailed, key=lambda x: x[0]["stable_id"]):
+            _steps(conn, actor, pid, st, o, f)
+        return
+    for g in c["groups"]:
+        st["groups"].append({"id": g["stable_id"], "label": g["title"]})
+    for fid, (o, f) in sorted(c["flows"].items(), key=lambda x: x[1][0]["stable_id"]):
+        g = c["group_of"].get(fid)
+        st["nodes"].append({"id": o["stable_id"], "kind": "process", "label": o["title"], **({"group": g["stable_id"]} if g else {}),
+                            "attrs": {"object_id": str(o["id"]), "status": o["status"], "steps": f["steps"], "actor": f["actor"],
+                                      "starts_with": f["start"], "ends_with": f["end"]}})
+    sid = {i: o["stable_id"] for i, (o, _) in c["flows"].items()}
+    for l in c["links"]:
+        a, b = sid.get(l["source_id"]), sid.get(l["target_id"])
+        if not a or not b or l["type_key"] not in ("related", "depends_on", "flows_to"):
+            continue
+        attrs = {"rationale": l["rationale"], "style": "dotted" if l["confidence"] == "inferred" else "solid"}
+        if l["type_key"] == "depends_on":  # the flow depended on comes first
+            a, b, label, knd = b, a, "is needed by", "needed_by"
+        elif l["type_key"] == "flows_to" or flows.is_handover(l["rationale"]):
+            label, knd = "hands over to", "handover"
+        else:
+            label, knd, attrs["style"] = "is related to", "related", "dotted"
+        st["edges"].append({"id": str(l["id"]), "source": a, "target": b, "kind": knd, "label": label, "attrs": attrs})
+
+
+def _steps(conn, actor, pid, st: dict, o: dict, f: dict) -> None:
+    g, oid = o["stable_id"], str(o["id"])
+    st["groups"].append({"id": g, "label": o["title"] + (f" · {f['actor']}" if f["actor"] else "")})
+    prev = f"{g}:start"
+    st["nodes"].append({"id": prev, "kind": "terminal", "label": f["start"] or "Start", "group": g, "attrs": {}})
+    for i, s in enumerate(f["inputs"], 1):
+        st["nodes"].append({"id": f"{g}:in{i}", "kind": "io", "label": s, "group": g, "attrs": {}})
+        st["edges"].append({"id": f"{g}:ein{i}", "source": f"{g}:in{i}", "target": prev, "kind": "flow", "label": "input", "attrs": {"style": "dotted"}})
+    for i, s in enumerate(f["steps"], 1):
+        nid = f"{g}:{i}"
+        knd = "decision" if s.strip().endswith("?") else "process"
+        st["nodes"].append({"id": nid, "kind": knd, "label": s, "group": g, "attrs": {"object_id": oid}})
+        st["edges"].append({"id": f"{g}:e{i}", "source": prev, "target": nid, "kind": "flow", "label": "", "attrs": {}})
+        prev = nid
+    st["nodes"].append({"id": f"{g}:end", "kind": "terminal", "label": f["end"] or "End", "group": g, "attrs": {}})
+    st["edges"].append({"id": f"{g}:eend", "source": prev, "target": f"{g}:end", "kind": "flow", "label": "", "attrs": {}})
+    for i, s in enumerate(f["outputs"], 1):
+        st["nodes"].append({"id": f"{g}:out{i}", "kind": "io", "label": s, "group": g, "attrs": {}})
+        st["edges"].append({"id": f"{g}:eout{i}", "source": f"{g}:end", "target": f"{g}:out{i}", "kind": "flow", "label": "output", "attrs": {"style": "dotted"}})
+    for r_ in rows(conn, f"""select r.stable_id, r.title, r.id, r.status from design_link l join design_object r on r.id=l.source_id
+                             where l.target_id=:o and l.type_key='derives_from' and r.type_key='requirement' and l.retired_at is null
+                             and r.retired_at is null and {core.visible_sql('r')} order by r.stable_id""", o=o["id"], u=actor["id"]):
+        st["nodes"].append({"id": r_["stable_id"], "kind": "preparation", "label": r_["title"], "group": g, "attrs": {"object_id": str(r_["id"]), "status": r_["status"]}})
+        st["edges"].append({"id": f"{g}:{r_['stable_id']}", "source": r_["stable_id"], "target": f"{g}:start", "kind": "flow", "label": "rule",
+                            "attrs": {"style": "dotted"}})
 
 
 def _gid(s):
@@ -289,7 +416,7 @@ def _source_for(fmt: str, st: dict, kind: str) -> str:
     if fmt == "generated":
         if kind in ("er", "pg_schema"):
             return F.to_sql(st) if kind == "pg_schema" else F.to_mermaid_er(st)
-        if kind in ("process", "decision_tree", "architecture", "agent_workflow"):
+        if kind in ("process", "decision_tree", "architecture", "agent_workflow", "strategy_map"):
             return F.to_mermaid_flow(st)
         if kind == "taxonomy":
             return F.to_skos(st)
@@ -311,9 +438,13 @@ def create(conn: Connection, actor: dict, project_id, kind: str, title: str, ori
     else:
         if not source_text or not source_text.strip():
             raise ApiError(422, "no_source", "Provide the model's source text.")
-        fmt = fmt or F.detect(source_file, source_text)
+        try:
+            fmt = fmt or I.detect(source_file, source_text)
+        except F.FormatError as e:
+            raise ApiError(422, "unrecognised", str(e))
         if fmt not in KINDS[kind]["formats"]:
-            raise ApiError(422, "format_mismatch", f"{KINDS[kind]['label']} accepts {', '.join(KINDS[kind]['formats'])}; got {fmt}.")
+            raise ApiError(422, "format_mismatch", f"{KINDS[kind]['label']} accepts {', '.join(FORMAT_LABELS[f] for f in KINDS[kind]['formats'] if f != 'generated')}; "
+                                                   f"this is {FORMAT_LABELS.get(fmt, fmt)}.")
         st = parse(fmt, source_text)
         text = source_text
         original = source_text
@@ -360,9 +491,11 @@ def approvals(conn, oid):
 
 
 def status_of(o, apps) -> str:
+    """Approval belongs to one exact revision. A later revision that only changes the title or provenance still says
+    the same thing (same content hash), so it stays approved; any change in content does not."""
     if o["attributes"].get("lifecycle") == "superseded":
         return "superseded"
-    if apps and apps[0]["revision_no"] == o["revision_no"]:
+    if apps and (apps[0]["revision_no"] == o["revision_no"] or apps[0]["content_sha256"] == content_hash(o["attributes"])):
         return "approved"
     if apps:
         return "changed since approval"
@@ -375,7 +508,13 @@ def detail(conn, actor, model_id) -> dict:
     apps = approvals(conn, o["id"])
     a = o["attributes"]
     first = row(conn, "select attributes from object_revision where object_id=:o and revision_no=1", o=o["id"])
-    deps = [l for l in d["links"] if l["type_key"] == "model_depends_on"]
+    deps = []
+    for l in d["links"]:
+        if l["type_key"] != "model_depends_on":
+            continue
+        t = row(conn, f"select {core.OBJECT_COLS} from design_object o where o.id=cast(:i as uuid)", i=str(l["other_id"]))
+        ts = status_of(t, approvals(conn, t["id"]))
+        deps.append({**l, "model_status": ts, "revision_no": t["revision_no"], "changed_since": l["direction"] == "out" and t["updated_at"] > o["updated_at"]})
     desc = [l for l in d["links"] if l["type_key"] == "models"]
     layouts = {r["perspective"]: r["positions"] for r in rows(conn, "select perspective, positions from model_layout where object_id=:o", o=o["id"])}
     st = a.get("structure") or F.empty()
@@ -386,7 +525,10 @@ def detail(conn, actor, model_id) -> dict:
             perspectives[pv] = render(pv, st, a)
         except Exception as e:  # a perspective that cannot be produced says so
             perspectives[pv] = {"error": str(e)}
-    return {**o, "kind": k, "kind_label": KINDS.get(k, {}).get("label", k), "status_label": status_of(o, apps), "approvals": apps,
+    may_edit = core.role_in(conn, actor, o["workspace_id"]) in ("owner", "editor")
+    return {**o, "kind": k, "can_edit": may_edit, "can_approve": core.may_approve(conn, actor, o["workspace_id"]),
+            "format_label": FORMAT_LABELS.get(a.get("format"), a.get("format")), "category": KINDS.get(k, {}).get("category"),
+            "editable_copy": a.get("origin") == "generated" or a.get("format") not in F.ROUND_TRIP, "kind_label": KINDS.get(k, {}).get("label", k), "status_label": status_of(o, apps), "approvals": apps,
             "dependencies": deps, "describes": desc, "revisions": d["revisions"], "source_refs": d["source_refs"],
             "original_source": (first or {}).get("attributes", {}).get("source_text") if a.get("origin") != "generated" else None,
             "layouts": layouts, "perspectives": perspectives, "editable": {
@@ -428,6 +570,8 @@ def render(pv: str, st: dict, a: dict):
         return {"text": F.to_skos(st), "format": "turtle"}
     if pv == "original":
         return {"text": a.get("source_text", ""), "format": a.get("format")}
+    if pv == "owl":
+        return {"text": I.to_owl(st), "format": "turtle"}
     if pv == "json":
         return {"text": F.to_json_graph(st), "format": "json"}
     raise ValueError(f"unknown perspective {pv}")
@@ -450,7 +594,8 @@ def update_structure(conn, actor, model_id, expected_version: int, structure: di
     if fmt not in F.ROUND_TRIP:
         raise ApiError(422, "not_editable", {"generated": "Generated models follow their entities: edit the entities, then refresh.",
                                              "n8n_json": "n8n workflows are edited in n8n; Explorer keeps the file and its diagram.",
-                                             "openapi_json": "API contracts are edited as source; the diagram is derived."}.get(fmt, "Not editable visually."))
+                                             "openapi_json": "API contracts are edited as source; the diagram is derived."}.get(
+                                                 fmt, f"{FORMAT_LABELS.get(fmt, fmt)} files are edited in their own tool. Make an editable copy to draw on it here."))
     try:
         st = F.normalise(structure)
     except F.FormatError as e:
@@ -459,9 +604,11 @@ def update_structure(conn, actor, model_id, expected_version: int, structure: di
         st["attrs"] = structure["attrs"]
     text = F.GENERATORS[fmt](st)
     try:
-        F.PARSERS[fmt](text)  # the regenerated source must parse back
+        lost = F.differences(st, F.PARSERS[fmt](text))  # the regenerated source must say the same thing
     except F.FormatError as e:
-        raise ApiError(422, "round_trip_failed", f"Could not write this structure as {fmt}: {e}")
+        raise ApiError(422, "round_trip_failed", f"Could not write this structure as {FORMAT_LABELS[fmt]}: {e}")
+    if lost:
+        raise ApiError(422, "round_trip_failed", f"{FORMAT_LABELS[fmt]} cannot hold this without losing: {'; '.join(lost[:5])}. Nothing was saved.")
     core.update_object(conn, actor, o["id"], expected_version, {"attributes": {"structure": st, "source_text": text}},
                        reason or "Edited visually")
     return detail(conn, actor, o["id"])
@@ -492,6 +639,7 @@ def save_layout(conn, actor, model_id, perspective: str, positions: dict) -> dic
 
 def approve(conn, actor, model_id, expected_revision: int, reason: str) -> dict:
     o = load_model(conn, actor, model_id, write=True)
+    core.require_approver(conn, actor, o["workspace_id"])
     if not reason.strip():
         raise ApiError(422, "reason_required", "Say why this version is approved.")
     if expected_revision != o["revision_no"]:
@@ -511,21 +659,102 @@ def list_project(conn, actor, project_id) -> dict:
     ms = rows(conn, f"""select {core.OBJECT_COLS} from design_object o where o.project_id=:p and o.type_key='library_model'
                         and o.retired_at is null and {core.visible_sql('o')} order by o.stable_id""", p=p["id"], u=actor["id"])
     out = [_summary(conn, m, p) for m in ms]
-    available = [{"kind": k, "label": KINDS[k]["label"], "from": v} for k, v in GENERATORS.items()]
-    return {"models": out, "kinds": [{"key": k, **v} for k, v in KINDS.items()], "generators": available}
+    have = {(m["attributes"].get("kind"), (m["attributes"].get("generator") or {}).get("flow")) for m in ms if m["attributes"].get("origin") == "generated"}
+    available = []
+    for k, v in GENERATORS.items():
+        g = {"kind": k, "label": KINDS[k]["label"], "category": KINDS[k]["category"], "from": v, "exists": (k, None) in have}
+        try:
+            st = generate(conn, actor, p["id"], k)
+            g |= {"applies": bool(st["nodes"]), "nodes": len(st["nodes"]), "edges": len(st["edges"]),
+                  **({} if st["nodes"] else {"reason": "Nothing in this project to draw it from."})}
+        except ApiError as e:
+            g |= {"applies": False, "reason": e.message}
+        # a database snapshot belongs to the workspace: offer it everywhere, create it unasked only where the project has tables
+        g["own"] = g["applies"] and (k != "pg_schema" or bool(scalar(
+            conn, "select 1 from design_object where project_id=:p and type_key='db_table' and retired_at is null limit 1", p=p["id"])))
+        available.append(g)
+    fl = [{"id": o["stable_id"], "title": o["title"], "steps": len(f["steps"]), "exists": ("process", o["stable_id"]) in have}
+          for o, f in _flows(conn, actor, p["id"])["flows"].values() if f["steps"]]
+    return {"models": out, "kinds": [{"key": k, **v} for k, v in KINDS.items()], "generators": available, "flows": sorted(fl, key=lambda x: x["id"])}
+
+
+def generate_missing(conn, actor, project_id) -> dict:
+    """Create every generated model that applies and does not exist yet. All arrive as drafts."""
+    p = core.load_project(conn, actor, project_id, write=True)
+    made = []
+    for g in list_project(conn, actor, p["id"])["generators"]:
+        if g["own"] and not g["exists"]:
+            m = create(conn, actor, p["id"], g["kind"], g["label"], "generated")
+            made.append({"id": str(m["id"]), "stable_id": m["stable_id"], "kind": g["kind"], "title": m["title"]})
+    return {"created": made}
+
+
+def editable_copy(conn, actor, model_id) -> dict:
+    """An authored model with the same structure, to draw on. The original is untouched and the copy depends on it."""
+    o = load_model(conn, actor, model_id, write=True)
+    a, k = o["attributes"], o["attributes"]["kind"]
+    st = json.loads(json.dumps(a.get("structure") or F.empty()))
+    new_id: dict = {}
+    for n in st["nodes"]:
+        n["attrs"].pop("object_id", None)
+        base = cand = F._slug(n["id"])
+        k_ = 2
+        while cand in new_id.values():
+            cand, k_ = f"{base}_{k_}", k_ + 1
+        new_id[n["id"]], n["id"] = cand, cand
+        if n.get("group"):
+            n["group"] = F._slug(n["group"])
+    for g in st["groups"]:
+        g["id"] = F._slug(g["id"])
+    for e in st["edges"]:
+        e["source"], e["target"] = new_id[e["source"]], new_id[e["target"]]
+    options = [f for f in ("sql_ddl", "mermaid_er", "mermaid_flow", "json_graph") if f in KINDS[k]["formats"]]
+    for fmt in options:
+        try:
+            text = F.GENERATORS[fmt](st)
+            if not F.differences(st, F.PARSERS[fmt](text)):
+                break
+        except F.FormatError:
+            continue
+    else:
+        raise ApiError(422, "no_editable_format", f"{KINDS[k]['label']} models cannot be drawn by hand: "
+                       + ("edit the records they come from." if a.get("origin") == "generated" else "edit the source instead."))
+    m = create(conn, actor, o["project_id"], k, f"{o['title']} (edited)"[:300], "authored", fmt, text, "", None, o["owner_label"],
+               f"Copied from {o['stable_id']} revision {o['revision_no']} to edit by hand", None, f"Editable copy of {o['stable_id']}")
+    core.create_link(conn, actor, "model_depends_on", m["id"], o["id"], reason="Editable copy")
+    return detail(conn, actor, m["id"])
+
+
+def compare(conn, actor, model_id, a_no: int, b_no: int) -> dict:
+    o = load_model(conn, actor, model_id)
+    out = {}
+    for key, n in (("from", a_no), ("to", b_no)):
+        r_ = row(conn, """select r.revision_no, r.title, r.attributes, r.reason, r.created_at, u.handle as actor from object_revision r
+                          left join app_user u on u.id=r.actor_id where r.object_id=:o and r.revision_no=:n""", o=o["id"], n=n)
+        if not r_:
+            raise ApiError(404, "not_found", f"{o['stable_id']} has no revision {n}.")
+        out[key] = r_
+    x, y = out["from"]["attributes"], out["to"]["attributes"]
+    sx, sy = x.get("source_text") or "", y.get("source_text") or ""
+    lines = list(difflib.unified_diff(sx.splitlines(), sy.splitlines(), f"revision {a_no}", f"revision {b_no}", lineterm="", n=2))
+    return {"stable_id": o["stable_id"], **{k: {f: v[f] for f in ("revision_no", "title", "reason", "created_at", "actor")} for k, v in out.items()},
+            "same_content": content_hash(x) == content_hash(y), "structure": F.diff(x.get("structure") or {}, y.get("structure") or {}),
+            "source_diff": "\n".join(lines[:2000]), "source_diff_cut": len(lines) > 2000}
 
 
 def _summary(conn, m, p):
     apps = approvals(conn, m["id"])
     a = m["attributes"]
     st = a.get("structure") or {}
-    deps = rows(conn, """select d.stable_id from design_link l join design_object d on d.id=l.target_id where l.source_id=:m
+    deps = rows(conn, """select d.stable_id, d.updated_at from design_link l join design_object d on d.id=l.target_id where l.source_id=:m
                          and l.type_key='model_depends_on' and l.retired_at is null""", m=m["id"])
     reqs = rows(conn, """select d.stable_id from design_link l join design_object d on d.id=l.target_id where l.source_id=:m
                          and l.type_key='models' and l.retired_at is null and d.type_key='requirement'""", m=m["id"])
     return {"id": str(m["id"]), "stable_id": m["stable_id"], "title": m["title"], "kind": a.get("kind"),
             "kind_label": KINDS.get(a.get("kind"), {}).get("label"), "format": a.get("format"), "origin": a.get("origin"),
             "revision_no": m["revision_no"], "status": status_of(m, apps), "approved_revision": apps[0]["revision_no"] if apps else None,
+            "category": KINDS.get(a.get("kind"), {}).get("category"), "format_label": FORMAT_LABELS.get(a.get("format"), a.get("format")),
+            "source_file": a.get("source_file", ""), "dependency_changed": [d["stable_id"] for d in deps if d["updated_at"] > m["updated_at"]],
             "owner": m["owner_label"], "provenance": a.get("provenance"), "nodes": len(st.get("nodes") or []),
             "edges": len(st.get("edges") or []), "dependencies": [d["stable_id"] for d in deps],
             "requirements": [r["stable_id"] for r in reqs], "updated_at": m["updated_at"],
@@ -555,9 +784,22 @@ def catalogue(conn, actor, kind: str | None = None, q: str | None = None, approv
             if q and q.lower() not in (snap["label"] + " " + snap["source_name"]).lower():
                 continue
             out.append({"id": str(snap["id"]), "stable_id": "snapshot", "title": f"{snap['source_name']}: {snap['label']}",
-                        "kind": "pg_schema", "kind_label": "Schema catalogue snapshot", "format": "catalog", "origin": snap["origin"],
+                        "kind": "pg_schema", "kind_label": "Schema catalogue snapshot", "category": "technical", "format": "catalog", "origin": snap["origin"],
                         "status": "observed" if snap["origin"] == "observed" else snap["origin"], "workspace_name": snap["workspace_name"],
                         "updated_at": snap["created_at"], "snapshot": True})
+    return out
+
+
+def coverage(conn, actor) -> list[dict]:
+    """Which categories of model each project has, so a gap is visible."""
+    out = []
+    ms = [m for m in catalogue(conn, actor) if not m.get("snapshot")]
+    for p in rows(conn, """select p.id, p.key, p.name, w.name as workspace_name, w.is_example from project p join workspace w on w.id=p.workspace_id
+                           join membership m on m.workspace_id=p.workspace_id and m.user_id=:u where not p.archived order by w.is_example, w.name, p.name""", u=actor["id"]):
+        mine = [m for m in ms if m["project_id"] == str(p["id"])]
+        out.append({"id": str(p["id"]), "key": p["key"], "name": p["name"], "workspace": p["workspace_name"], "example": p["is_example"],
+                    "total": len(mine), "approved": sum(1 for m in mine if m["approved_revision"]),
+                    "categories": {c: sum(1 for m in mine if m["category"] == c) for c in CATEGORIES}})
     return out
 
 
