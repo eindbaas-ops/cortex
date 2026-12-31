@@ -288,6 +288,8 @@ def checks_quality(conn, actor, p, attempt):
                     if s1 and r["rv"] < (rev or 0) and sources.text_changed(conn, s1["id"], r["rv"], rev, r["ord"])]
     out.append(chk("claims_rechecked", "Claims on SRC-001 point at its current revision", not stale_claims,
                    ", ".join(r["stable_id"] for r in stale_claims)))
+    out.append(chk("claim_text", "Every claim says the same amount as its passage", m["claim_mismatch"]["numerator"] == 0,
+                   "; ".join(f"{r['stable_id']}: {r['why']}" for r in m["claim_mismatch"]["records"])))
     ans = retrieval.answers(conn, actor, pid)
     out.append(chk("answers", "Saved answers exist and none still needs revalidation", ans and not [a for a in ans if a["status"] != "current"],
                    f"{len(ans)} saved, {len([a for a in ans if a['status'] != 'current'])} need revalidation"))
@@ -477,7 +479,7 @@ EXERCISES: list[Exercise] = [
               "Submit and request editorial review."],
              ["Use vocabulary terms: emergency repair, maintenance request."], ["SRC-004", "SRC-001"], "practice",
              checks_contribution, ["Clear for a new starter", "No unresolved ambiguity"],
-             ["style_guide", "procedure", "announcement"]),
+             ["style_guide", "procedure", "announcement", "policy", "decision_record", "faq", "incident_lesson"]),
     Exercise("06-ingestion", "06", "Operate ingestion and recover from failures", ["saas"],
              "Preview and sync four fixture connectors, see duplicates versus conflicting versions, diagnose injected faults.",
              "Connectors carry source, external ID, revision, timestamps, permissions and provenance. Replays must be "
@@ -508,7 +510,9 @@ EXERCISES: list[Exercise] = [
              ["Governance › Quality: fix owners and expired guidance.", "Mark CLM-003 disputed and record the decision.",
               "Publish SRC-001 revision 2 (e.g. limit €3,000 from 2027-01-01) and update its claims.",
               "Revalidate saved answers."],
-             ["Save an answer in Retrieval first so there is something to revalidate."], ["SRC-001", "CLM-003"], "governance",
+             ["Save an answer in Retrieval first so there is something to revalidate.",
+              "A claim has wording and a value. Both have to follow the passage.",
+              "SRC-005 was an exact copy. What is it after you change the original?"], ["SRC-001", "CLM-003"], "governance",
              checks_quality, ["Rationale for the disagreement is recorded"], ["decision_record"]),
     Exercise("09-retrieval", "09", "Retrieval for people and agents", ["knowledge", "mcp"],
              "Compare what a support employee and the support agent identity retrieve, with citations, dates and abstentions.",
@@ -541,7 +545,7 @@ EXERCISES: list[Exercise] = [
              "You need to say whether a platform would hold up, and prove agents see no more than people.",
              ["Create a Fit-gap assessment with seven dimensions.", "Write a Vendor feedback memo from one gap.",
               "Run the MCP parity test."], [], [], "practice", checks_platform, ["Claims are labelled by evidence type"],
-             ["fit_gap", "vendor_memo"]),
+             ["fit_gap", "vendor_memo", "briefing"]),
     Exercise("transfer-fob", "T", "Transfer: fix the access-fob answers on your own", ["knowledge", "metadata_governance", "ia"],
              "Apply what you did for emergency repairs to a different process, without hints, and prove it with the held-out evaluation.",
              "Transfer is the test of a skill: same pattern, different words, different owner, different restricted source. "
@@ -583,6 +587,8 @@ def list_exercises(conn: Connection, actor: dict, project_id) -> dict:
         return {"exercises": [], "next": None, "note": "Guided practice runs on the Delta Property Services case."}
     att = {a["exercise_key"]: a for a in rows(conn, """select distinct on (exercise_key) * from exercise_attempt
                 where project_id=:p and user_id=:u order by exercise_key, started_at desc""", p=p["id"], u=actor["id"])}
+    past = rows(conn, """select id, exercise_key, status, submitted_at, checks from exercise_attempt where project_id=:p and user_id=:u
+                         order by started_at desc""", p=p["id"], u=actor["id"])
     out = []
     sc = scenario_of(p)
     for e in EXERCISES:
@@ -591,7 +597,10 @@ def list_exercises(conn: Connection, actor: dict, project_id) -> dict:
         a = att.get(e.key)
         st = "unattempted" if not a else a["status"]
         passed = a and a["checks"] and all(c["passed"] for c in a["checks"])
-        out.append(public(e) | {"status": st, "attempt_id": str(a["id"]) if a else None, "all_passed": bool(passed)})
+        out.append(public(e) | {"status": st, "attempt_id": str(a["id"]) if a else None, "all_passed": bool(passed),
+                                "attempts": [{"id": str(t["id"]), "status": t["status"], "submitted_at": t["submitted_at"],
+                                              "passed": sum(1 for c in t["checks"] or [] if c["passed"]), "total": len(t["checks"] or [])}
+                                             for t in past if t["exercise_key"] == e.key]})
     nxt = next((x for x in out if x["status"] in ("unattempted", "in_progress")), None)
     return {"exercises": out, "next": nxt, "competencies": COMPETENCIES, "competency_note": COMPETENCY_NOTE, "scenario": sc}
 
@@ -697,6 +706,12 @@ def review(conn, actor, attempt_id, scores: dict, comment: str) -> dict:
                    "independent": "Reviewed by another local user."}[kind]}
     conn.execute(__import__("sqlalchemy").text("""update exercise_attempt set status='reviewed', review=cast(:r as jsonb), reviewer_id=:u,
                      reviewed_at=now() where id=:i"""), dict(r=jsonb(rv), u=actor["id"], i=a["id"]))
+    # the review itself can be what a check asks for (module 05); everything else stays as it was at submission
+    fresh = get_attempt(conn, actor, attempt_id)
+    if any(c["id"] == "review" for c in fresh["checks"] or []):
+        checks = [c | {"passed": True, "detail": rv["note"]} if c["id"] == "review" else c for c in fresh["checks"]]
+        conn.execute(__import__("sqlalchemy").text("update exercise_attempt set checks=cast(:c as jsonb) where id=:i"),
+                     dict(c=jsonb(checks), i=a["id"]))
     return get_attempt(conn, actor, attempt_id)
 
 
@@ -727,10 +742,30 @@ def critique(conn, actor, attempt_id) -> dict:
     return out
 
 
+def tree_test_payload(payload: dict) -> dict:
+    """Totals are computed here from the recorded goals, so a summary can never disagree with its paths."""
+    goals = payload.get("goals")
+    if payload.get("tree") not in ("task", "department") or not isinstance(goals, list) or not 1 <= len(goals) <= 10:
+        raise ApiError(422, "invalid_tree_test", "A tree test names its tree (task or department) and one to ten goals.")
+    clean = []
+    for g in goals:
+        try:
+            clean.append({"goal": str(g["goal"])[:300], "target": str(g["target"])[:40], "path": [str(x)[:200] for x in g["path"]][:100],
+                          "completed": bool(g["completed"]), "wrong_turns": max(0, int(g["wrong_turns"])),
+                          "seconds": max(0.0, round(float(g["seconds"]), 1))})
+        except (KeyError, TypeError, ValueError):
+            raise ApiError(422, "invalid_tree_test", "Each goal needs goal, target, path, completed, wrong_turns and seconds.")
+    return {"tree": payload["tree"], "artefact": str(payload.get("artefact") or "")[:40], "goals": clean,
+            "completed": sum(g["completed"] for g in clean), "wrong_turns": sum(g["wrong_turns"] for g in clean),
+            "seconds": round(sum(g["seconds"] for g in clean), 1)}
+
+
 def record_event(conn, actor, project_id, kind: str, payload: dict, attempt_id=None) -> dict:
     p = core.load_project(conn, actor, project_id)
     if kind not in ("tree_test", "trace", "invalid_edge", "view_concept"):
         raise ApiError(422, "invalid_event", "Unknown event kind.")
+    if kind == "tree_test":
+        payload = tree_test_payload(payload)
     r = row(conn, """insert into lab_event(project_id, user_id, attempt_id, kind, payload) values (:p,:u,cast(:a as uuid),:k,cast(:pl as jsonb))
                      returning id, created_at""", p=p["id"], u=actor["id"], a=str(attempt_id) if attempt_id else None, k=kind, pl=jsonb(payload))
     return {"id": str(r["id"]), "created_at": r["created_at"]}

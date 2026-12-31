@@ -74,5 +74,26 @@ def parse_amount(txt: str) -> float | None:
         return None
 
 
+def amounts(txt: str) -> set[float]:
+    """Every euro amount in a text."""
+    return {v for m in AMOUNT.finditer(txt or "") if (v := parse_amount(m.group(0))) is not None}
+
+
+def claim_mismatch(title: str, value, unit: str, passage: str) -> str | None:
+    """A claim about an amount must say the same thing three times: in its wording, its value and its passage."""
+    if not (unit or "").upper().startswith("EUR"):
+        return None
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    if v not in amounts(passage):
+        return f"its value {money(v)} is not in the passage it cites"
+    said = amounts(title)
+    if said and v not in said:
+        return f"its wording says {', '.join(money(x) for x in sorted(said))} but its value is {money(v)}"
+    return None
+
+
 def money(v: float) -> str:
     return f"€{v:,.0f}"

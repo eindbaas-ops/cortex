@@ -6,6 +6,7 @@ Two ways to reach Claude, chosen with EXPLORER_LLM (in local.env):
   machine, headless, with every tool and MCP server switched off. No API key; it counts toward that account's plan.
 - `anthropic`: the Anthropic API through the official SDK. Credentials come from ANTHROPIC_API_KEY or an
   `ant auth login` profile. Billed per use.
+- `ollama`: a model on this computer (loopback only). Set EXPLORER_LLM_MODEL to one you have, such as a Qwen model.
 - `off`: no model. Every feature that needs one says so.
 
 EXPLORER_LLM_MODEL picks the model (default `claude-opus-5-6`; Claude Code also accepts `opus` or `sonnet`).
@@ -29,7 +30,7 @@ DEFAULT_MODEL = "claude-opus-5-6"
 
 def provider() -> str:
     p = (os.environ.get("EXPLORER_LLM") or "").strip().lower()
-    if p in ("claude-code", "anthropic", "off"):
+    if p in ("claude-code", "anthropic", "ollama", "off"):
         return p
     if shutil.which(os.environ.get("EXPLORER_CLAUDE_BIN") or "claude"):
         return "claude-code"
@@ -47,8 +48,9 @@ def status() -> dict:
     return {"provider": p, "model": None if p == "off" else model(),
             "billing": {"claude-code": "Counts toward the Claude plan signed in to Claude Code on this machine.",
                         "anthropic": "Billed per use to the Anthropic API account.",
+                        "ollama": "Runs on this computer. Nothing is billed and nothing leaves the machine.",
                         "off": None}[p],
-            "how_to_change": "Set EXPLORER_LLM=claude-code, anthropic or off in explorer/local.env, then restart."}
+            "how_to_change": "Set EXPLORER_LLM=claude-code, anthropic, ollama or off in explorer/local.env, then restart."}
 
 
 def complete_json(system: str, prompt: str, schema: dict, max_tokens: int = 16000, timeout: int = 300) -> tuple[dict, dict]:
@@ -60,6 +62,14 @@ def complete_json(system: str, prompt: str, schema: dict, max_tokens: int = 1600
                                        "(claude-code or anthropic), then restart the Explorer.")
     if p == "claude-code":
         data, meta = _claude_code(system, prompt, schema, timeout)
+    elif p == "ollama":
+        from . import local_models
+        if not (os.environ.get("EXPLORER_LLM_MODEL") or "").strip():
+            raise ApiError(503, "llm_unavailable", "Set EXPLORER_LLM_MODEL to a model Ollama has on this computer.")
+        try:
+            data, meta = local_models.chat_json(model(), system, prompt, schema, timeout)
+        except local_models.Unavailable as e:
+            raise ApiError(503, "llm_unavailable", str(e))
     else:
         data, meta = _anthropic(system, prompt, schema, max_tokens, timeout)
     meta |= {"provider": p, "model": meta.get("model") or model(), "seconds": round(time.perf_counter() - t0, 1)}

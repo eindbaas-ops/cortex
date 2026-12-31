@@ -23,7 +23,7 @@ from ..core import ApiError
 from ..db import jsonb, row, rows
 from . import sources as srcmod
 from . import vocab
-from .text import contains_phrase, money, parse_amount, phrase, tokens
+from .text import claim_mismatch, contains_phrase, money, parse_amount, phrase, tokens
 
 K1, B = 1.2, 0.75
 EXPANSION_WEIGHT = 0.7
@@ -90,7 +90,7 @@ def state_fingerprint(conn: Connection, project_id) -> str:
 
 
 def retrieve(conn: Connection, actor: dict, project_id, query: str, as_handle: str | None = None,
-             as_of: str | None = None, diagnostics: bool = False, use_vocabulary: bool = True) -> dict:
+             as_of: str | None = None, diagnostics: bool = False, use_vocabulary: bool = True, semantic: bool = False) -> dict:
     t0 = time.perf_counter()
     p = core.load_project(conn, actor, project_id)
     query = (query or "").strip()
@@ -258,6 +258,10 @@ def retrieve(conn: Connection, actor: dict, project_id, query: str, as_handle: s
     if privileged:
         hidden_info["sources"] = [{"source": s["stable_id"], "reason": f"not permitted for {subject['handle']}"} for s in hidden]
     ms = round((time.perf_counter() - t0) * 1000, 1)
+    by_meaning = None
+    if semantic:  # optional and separate: only passages this identity may use, never part of the answer
+        from .. import local_models
+        by_meaning = local_models.rank(query, [(s, ps) for s, ps, _ in corpus])
     return {"query": query, "as_of": as_of, "amount": amount,
             "subject": {"handle": subject["handle"], "display_name": subject["display_name"], "kind": subject.get("kind"),
                         "simulated": subject.get("simulated"), "role": subject["role"]},
@@ -265,7 +269,7 @@ def retrieve(conn: Connection, actor: dict, project_id, query: str, as_handle: s
             "passages": relevant, "near_misses": near, "also_matched_excluded": also_matched, "excluded": excluded_list,
             "hidden": hidden_info, "answer": answer, "state": state_fingerprint(conn, p["id"]),
             "corpus": {"eligible_sources": len(eligible), "passages": len(corpus)},
-            "latency_ms": ms, "method": "bm25+vocabulary (deterministic, offline)"}
+            "latency_ms": ms, "method": "bm25+vocabulary (deterministic, offline)", "by_meaning": by_meaning}
 
 
 def compose(conn, subject, p, relevant, also_matched, amount, query) -> dict:
@@ -291,6 +295,10 @@ def compose(conn, subject, p, relevant, also_matched, amount, query) -> dict:
                 conn, x["source_id"], a["source_revision"], x["revision_no"], a.get("passage_ordinal") or 1):
             stale.append(f"{c['stable_id']} was extracted from revision {a['source_revision']} of {x['source']}; "
                          f"the source is now revision {x['revision_no']}. Re-check the claim.")
+            continue
+        wrong = claim_mismatch(c["title"], a.get("value"), a.get("unit", ""), x["text"])
+        if wrong:
+            stale.append(f"{c['stable_id']} was left out: {wrong}. Correct the claim.")
             continue
         if a.get("kind") == "interpretation":
             interp.append(f"{c['stable_id']} is an interpretation, not a rule: “{c['title']}”.")
@@ -369,8 +377,8 @@ def compose(conn, subject, p, relevant, also_matched, amount, query) -> dict:
 # ---------------------------------------------------------------- runs, comparisons, saved answers
 
 def run_and_save(conn: Connection, actor: dict, project_id, query: str, as_handle=None, as_of=None, label: str = "",
-                 diagnostics: bool = False) -> dict:
-    r = retrieve(conn, actor, project_id, query, as_handle, as_of, diagnostics)
+                 diagnostics: bool = False, semantic: bool = False) -> dict:
+    r = retrieve(conn, actor, project_id, query, as_handle, as_of, diagnostics, semantic=semantic)
     p = core.load_project(conn, actor, project_id)
     subj = row(conn, "select id from app_user where handle=:h", h=r["subject"]["handle"])
     saved = row(conn, """insert into retrieval_run(workspace_id, project_id, actor_id, as_user_id, query, as_of, label, config, result, latency_ms)

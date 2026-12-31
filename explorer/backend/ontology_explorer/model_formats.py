@@ -57,7 +57,8 @@ def normalise(st: dict) -> dict:
                       "label": str(e.get("label") or ""), "attrs": e.get("attrs") if isinstance(e.get("attrs"), dict) else {}})
     groups = [{"id": str(g["id"]), "label": str(g.get("label") or g["id"])} for g in st.get("groups") or []
               if isinstance(g, dict) and g.get("id")]
-    return {"nodes": nodes, "edges": edges, "groups": groups}
+    extra = {"attrs": st["attrs"]} if isinstance(st.get("attrs"), dict) and st["attrs"] else {}
+    return {"nodes": nodes, "edges": edges, "groups": groups, **extra}
 
 
 # ---------------------------------------------------------------- PostgreSQL DDL
@@ -88,28 +89,49 @@ def _ident(s: str) -> str:
 
 
 def parse_sql(text: str) -> dict:
-    src = re.sub(r"--[^\n]*", "", text)
-    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    # Take string literals out first, so a comma, a keyword or '--' inside one cannot be read as SQL.
+    literals: list[str] = []
+
+    def lift(m):
+        if m.group(0)[0] not in "'$":
+            return " "
+        literals.append(m.group(0))
+        return f"'§{len(literals) - 1}§'"
+    src = re.sub(r"'(?:[^']|'')*'|\$(\w*)\$.*?\$\1\$|--[^\n]*|/\*.*?\*/", lift, text, flags=re.S)
+
+    def back(x: str) -> str:
+        return re.sub(r"'§(\d+)§'", lambda m: literals[int(m.group(1))], x)
     st = empty()
     tables = {}
     fks = []
-    for m in re.finditer(r"create\s+table\s+(?:if\s+not\s+exists\s+)?([\w\".]+)\s*\((.*?)\)\s*;", src, re.I | re.S):
+    spans, pk_names = [], {}
+    for m in re.finditer(r"create\s+table\s+(?:if\s+not\s+exists\s+)?([\w\".]+)\s*\(", src, re.I):
+        close = _closing(src, m.end() - 1)
+        end = src.find(";", close) if close > 0 else -1
+        if end < 0:
+            raise FormatError(f"The definition of table {m.group(1)} is not closed with ');'.")
+        spans.append((m.start(), end + 1))
+        options = re.sub(r"\s+", " ", src[close + 1:end]).strip()
         full = m.group(1).replace('"', "")
         schema = full.split(".")[0] if "." in full else "public"
         name = _ident(m.group(1))
-        cols, pk = [], []
-        for part in _split_top(m.group(2)):
+        cols, pk, constraints = [], [], []
+        for part in _split_top(src[m.end():close]):
             low = part.lower()
             if low.startswith(("primary key",)):
                 pk += [_ident(c) for c in re.findall(r"\((.*?)\)", part)[0].split(",")]
                 continue
-            if low.startswith(("constraint", "foreign key", "unique", "check", "exclude")):
+            if re.match(r"(constraint|foreign key|unique|check|exclude|like)\b", low):
                 fk = re.search(r"foreign\s+key\s*\((.*?)\)\s*references\s+([\w\".]+)\s*\((.*?)\)", part, re.I)
                 if fk:
-                    fks.append((name, [_ident(c) for c in fk.group(1).split(",")], _ident(fk.group(2)), [_ident(c) for c in fk.group(3).split(",")]))
+                    fks.append((name, [_ident(c) for c in fk.group(1).split(",")], _ident(fk.group(2)), [_ident(c) for c in fk.group(3).split(",")],
+                                _fk_actions(part), _constraint_name(part)))
                 pkm = re.search(r"primary\s+key\s*\((.*?)\)", part, re.I)
                 if pkm:
                     pk += [_ident(c) for c in pkm.group(1).split(",")]
+                    pk_names[name] = _constraint_name(part)
+                if not fk and not pkm:
+                    constraints.append(back(re.sub(r"\s+", " ", part)))
                 continue
             cm = re.match(r'("?[\w]+"?)\s+(.+)$', part, re.S)
             if not cm:
@@ -123,30 +145,109 @@ def parse_sql(text: str) -> dict:
                 if i > 0:
                     ctype = ctype[:i]
             ctype = ctype.strip()
-            rl = rest.lower()
+            rl = _outside_parens(rest).lower()
             col = {"name": cname, "type": ctype, "nullable": " not null" not in " " + rl and "primary key" not in rl,
                    "pk": "primary key" in rl, "unique": " unique" in " " + rl}
+            extra = _column_extra(rest[len(ctype):])
+            if extra:
+                col["extra"] = back(extra)
             ref = re.search(r"references\s+([\w\".]+)\s*(?:\((.*?)\))?", rest, re.I)
             if ref:
-                fks.append((name, [cname], _ident(ref.group(1)), [_ident(ref.group(2) or "id")]))
+                fks.append((name, [cname], _ident(ref.group(1)), [_ident(ref.group(2) or "id")], _fk_actions(rest), ""))
             cols.append(col)
         for c in cols:
             if c["name"] in pk:
                 c["pk"], c["nullable"] = True, False
         tables[name] = True
-        st["nodes"].append({"id": name, "kind": "entity", "label": name, "attrs": {"schema": schema, "columns": cols}})
-    for m in re.finditer(r"alter\s+table\s+(?:only\s+)?([\w\".]+)\s+add\s+(?:constraint\s+[\w\"]+\s+)?foreign\s+key\s*\((.*?)\)\s*"
-                         r"references\s+([\w\".]+)\s*\((.*?)\)", src, re.I | re.S):
-        fks.append((_ident(m.group(1)), [_ident(c) for c in m.group(2).split(",")], _ident(m.group(3)), [_ident(c) for c in m.group(4).split(",")]))
+        st["nodes"].append({"id": name, "kind": "entity", "label": name, "attrs": {"schema": schema, "columns": cols,
+                                                                               **({"constraints": constraints} if constraints else {}),
+                                                                               **({"options": back(options)} if options else {})}})
+    by_name = {n["id"]: n for n in st["nodes"]}
+    alter = r"alter\s+table\s+(?:only\s+)?([\w\".]+)\s+add\s+(constraint\s+[\w\"]+\s+)?"
+    for m in re.finditer(alter + r"foreign\s+key\s*\(([^)]*)\)\s*references\s+([\w\".]+)\s*\(([^)]*)\)([^;]*);", src, re.I):
+        spans.append(m.span())
+        fks.append((_ident(m.group(1)), [_ident(c) for c in m.group(3).split(",")], _ident(m.group(4)), [_ident(c) for c in m.group(5).split(",")],
+                    _fk_actions(m.group(6)), _constraint_name(m.group(2) or "")))
+    for m in re.finditer(alter + r"primary\s+key\s*\(([^)]*)\)\s*;", src, re.I):
+        n = by_name.get(_ident(m.group(1)))
+        if n:
+            spans.append(m.span())
+            pk_names[n["id"]] = _constraint_name(m.group(2) or "")
+            for c in n["attrs"]["columns"]:
+                if c["name"] in [_ident(x) for x in m.group(3).split(",")]:
+                    c["pk"], c["nullable"] = True, False
+    for t, nm in pk_names.items():
+        if nm:
+            by_name[t]["attrs"]["pk_name"] = nm
+    # indexes, comments, types and other statements are kept as written and put back when the DDL is regenerated
+    rest_sql, at = "", 0
+    for a, b in sorted(spans):
+        rest_sql, at = rest_sql + src[at:a] + "\n", b
+    tail = "\n".join(l.rstrip() for l in back(rest_sql + src[at:]).splitlines() if l.strip())
     if not st["nodes"]:
         raise FormatError("No CREATE TABLE statements found.", 1)
-    for i, (t, fc, rt, rc) in enumerate(fks, 1):
+    for i, (t, fc, rt, rc, actions, cname) in enumerate(fks, 1):
         if rt not in tables:
             st["nodes"].append({"id": rt, "kind": "entity", "label": rt, "attrs": {"schema": "external", "columns": [], "external": True}})
             tables[rt] = True
         st["edges"].append({"id": f"fk{i}", "source": t, "target": rt, "kind": "fk", "label": ", ".join(fc) + " → " + ", ".join(rc),
-                            "attrs": {"from_columns": fc, "to_columns": rc}})
-    return normalise(st)
+                            "attrs": {"from_columns": fc, "to_columns": rc, **({"actions": actions} if actions else {}),
+                                      **({"name": cname} if cname else {})}})
+    for t, fc, *_ in fks:
+        for c in (by_name.get(t) or {"attrs": {"columns": []}})["attrs"]["columns"]:
+            if c["name"] in fc:
+                c["fk"] = True
+    out = normalise(st)
+    if tail:
+        out["attrs"] = {"other_sql": tail}
+    return out
+
+
+def _closing(s: str, at: int) -> int:
+    """Index of the bracket that closes the one at `at`, or -1."""
+    depth = 0
+    for i in range(at, len(s)):
+        depth += {"(": 1, ")": -1}.get(s[i], 0)
+        if depth == 0:
+            return i
+    return -1
+
+
+def _outside_parens(s: str) -> str:
+    out, depth = [], 0
+    for ch in s:
+        depth += ch == "("
+        out.append(ch if depth == 0 else " ")
+        depth -= ch == ")"
+    return "".join(out)
+
+
+def _constraint_name(s: str) -> str:
+    m = re.match(r"\s*constraint\s+([\w\"]+)", s, re.I)
+    return _ident(m.group(1)) if m else ""
+
+
+def _fk_actions(s: str) -> str:
+    """'on delete cascade', 'deferrable …' and the like, as written."""
+    m = re.search(r"references\s+[\w\".]+\s*(?:\([^)]*\))?(.*)$", s, re.I | re.S)
+    rest = m.group(1) if m else s
+    return " ".join(x.group(0).lower() for x in re.finditer(
+        r"on\s+(?:delete|update)\s+(?:cascade|restrict|no\s+action|set\s+null|set\s+default)|(?:not\s+)?deferrable|initially\s+\w+", rest, re.I))
+
+
+def _column_extra(s: str) -> str:
+    """What a column definition says beyond type, null, key and reference: default, check, generated, collate."""
+    groups: list[str] = []
+    while (at := s.find("(")) >= 0 and (end := _closing(s, at)) > 0:  # what is inside brackets belongs to a check or a default
+        groups.append(s[at:end + 1])
+        s = f"{s[:at]}¤{len(groups) - 1}¤{s[end + 1:]}"
+    s = re.sub(r"(constraint\s+[\w\"]+\s+)?references\s+[\w\".]+\s*(?:¤\d+¤)?", " ", s, flags=re.I)
+    s = re.sub(r"on\s+(?:delete|update)\s+(?:cascade|restrict|no\s+action|set\s+null|set\s+default)|(?:not\s+)?deferrable|initially\s+\w+", " ", s, flags=re.I)
+    s = re.sub(r"\bnot\s+null\b|\bprimary\s+key\b|\bunique\b|(?<!default)\s+null\b", " ", " " + s, flags=re.I)
+    s = re.sub(r"\s+", " ", s).strip()
+    for i in range(len(groups) - 1, -1, -1):
+        s = s.replace(f"¤{i}¤", groups[i])
+    return re.sub(r"\s+", " ", s)
 
 
 PG_RESERVED = set("""all analyse analyze and any array as asc asymmetric both case cast check collate column constraint create
@@ -166,6 +267,20 @@ def qi(name: str) -> str:
 def to_sql(st: dict) -> str:
     out = ["-- Generated by Ontology Explorer from the model structure. Review before running anywhere.", ""]
     ents = {n["id"]: n for n in st["nodes"] if n["kind"] == "entity"}
+
+    def qn(i: str) -> str:
+        schema = (ents.get(i) or {}).get("attrs", {}).get("schema")
+        return f"{qi(schema)}.{qi(i)}" if schema and schema not in ("public", "external") else qi(i)
+    # types, schemas, extensions and functions come first because columns can use them; indexes and comments come last
+    first, last, lift = [], [], []
+    masked = re.sub(r"'(?:[^']|'')*'|\$(\w*)\$.*?\$\1\$", lambda m: lift.append(m.group(0)) or f"'§{len(lift) - 1}§'",
+                    (st.get("attrs") or {}).get("other_sql") or "", flags=re.S)
+    for stmt in re.findall(r"[^;]+;?", masked):
+        if stmt.strip():
+            early = re.match(r"\s*(create\s+(or\s+replace\s+)?(type|schema|extension|domain|sequence|function)|set|select)\b", stmt, re.I)
+            (first if early else last).append(re.sub(r"'§(\d+)§'", lambda m: lift[int(m.group(1))], stmt.strip()))
+    if first:
+        out += first + [""]
     fk_by = {}
     for e in st["edges"]:
         if e["kind"] == "fk":
@@ -183,32 +298,52 @@ def to_sql(st: dict) -> str:
             fk_by.setdefault(many, []).append({"target": one, "attrs": {"from_columns": [hit["name"]], "to_columns": ["id"]}})
         else:
             notes.append(f"-- relationship {e['source']} {e['label'] or '—'} {e['target']}: no foreign-key column named for it")
-    for n in sorted([n for n in ents.values() if not n["attrs"].get("external")], key=lambda n: n["id"]):
+    # referenced tables first; a reference that points forward (a cycle) becomes ALTER TABLE at the end
+    todo, order = sorted(i for i, n in ents.items() if not n["attrs"].get("external")), []
+    while todo:
+        free = next((i for i in todo if not any(e["target"] in todo and e["target"] != i for e in fk_by.get(i, []))), todo[0])
+        order.append(free)
+        todo.remove(free)
+    done, later = set(), []
+    for n in (ents[i] for i in order):
+        done.add(n["id"])
+        pk_name = n["attrs"].get("pk_name")
         cols = n["attrs"].get("columns") or []
         lines = []
         pks = [c["name"] for c in cols if c.get("pk")]
         for c in cols:
             s = f'  {qi(c["name"])} {c.get("type") or "text"}'
-            if not c.get("nullable", True) and not (c.get("pk") and len(pks) == 1):
+            if not c.get("nullable", True) and not (c.get("pk") and len(pks) == 1 and not pk_name):
                 s += " not null"
-            if c.get("pk") and len(pks) == 1:
+            if c.get("pk") and len(pks) == 1 and not pk_name:
                 s += " primary key"
             if c.get("unique") and not c.get("pk"):
                 s += " unique"
+            if c.get("extra"):
+                s += f" {c['extra']}"
             lines.append(s)
-        if len(pks) > 1:
-            lines.append(f"  primary key ({', '.join(qi(x) for x in pks)})")
+        if len(pks) > 1 or (pks and pk_name):
+            lines.append(f"  {f'constraint {qi(pk_name)} ' if pk_name else ''}primary key ({', '.join(qi(x) for x in pks)})")
         for e in fk_by.get(n["id"], []):
             fc = e["attrs"].get("from_columns") or []
             tc = e["attrs"].get("to_columns") or ["id"]
             if fc:
-                lines.append(f"  foreign key ({', '.join(qi(x) for x in fc)}) references {qi(e['target'])} "
-                             f"({', '.join(qi(x) for x in tc)})")
-        schema = n["attrs"].get("schema")
-        qn = f"{qi(schema)}.{qi(n['id'])}" if schema and schema not in ("public", "external") else qi(n["id"])
-        out.append(f"create table {qn} (\n" + ",\n".join(lines) + "\n);\n" if lines else f"create table {qn} ();\n")
+                name, act = e["attrs"].get("name"), e["attrs"].get("actions")
+                fk = (f"{f'constraint {qi(name)} ' if name else ''}foreign key ({', '.join(qi(x) for x in fc)}) references {qn(e['target'])} "
+                      f"({', '.join(qi(x) for x in tc)})" + (f" {act}" if act else ""))
+                if e["target"] in done or (ents.get(e["target"]) or {}).get("attrs", {}).get("external"):
+                    lines.append("  " + fk)
+                else:
+                    later.append(f"alter table {qn(n['id'])} add {fk};")
+        lines += [f"  {x}" for x in n["attrs"].get("constraints") or []]
+        opts = f" {n['attrs']['options']}" if n["attrs"].get("options") else ""
+        out.append(f"create table {qn(n['id'])} (\n" + ",\n".join(lines) + f"\n){opts};\n" if lines else f"create table {qn(n['id'])} (){opts};\n")
+    if later:
+        out += later + [""]
     if notes:
         out += notes + [""]
+    if last:
+        out += last + [""]
     return "\n".join(out)
 
 
@@ -279,7 +414,7 @@ def to_mermaid_er(st: dict) -> str:
         for c in cols:
             keys = ",".join(k for k, f in (("PK", c.get("pk")), ("FK", c.get("fk")), ("UK", c.get("unique") and not c.get("pk"))) if f)
             t = re.sub(r"[^\w\[\]]", "_", str(c.get("type") or "text"))
-            out.append(f"    {t} {_slug(c['name'])}{(' ' + keys) if keys else ''}")
+            out.append(f"    {t} {_slug(c['name'])}{(' ' + keys) if keys else ''}" + (f' "{c["comment"]}"' if c.get("comment") else ""))
         out.append("  }")
     for e in st["edges"]:
         if e["kind"] == "fk":
@@ -350,6 +485,8 @@ def parse_mermaid_flow(text: str) -> dict:
             started = True
             continue
         if l.lower().startswith(("classdef", "class ", "style ", "linkstyle", "click ", "direction ")):
+            if not l.lower().startswith("direction "):
+                st["attrs"].setdefault("styling", []).append(l)  # kept, so drawing on the model does not strip its styling
             continue
         sm = re.match(r"subgraph\s+([\w-]+)(?:\s*\[(.+?)\])?\s*$", l, re.I) or re.match(r'subgraph\s+"?(.+?)"?\s*$', l, re.I)
         if sm:
@@ -431,6 +568,7 @@ def to_mermaid_flow(st: dict, direction: str | None = None) -> str:
         arrow = "-.->" if e["attrs"].get("style") == "dotted" else ("==>" if e["attrs"].get("style") == "thick" else "-->")
         lab = f"|{e['label'].replace('|', '/')}|" if e["label"] else ""
         out.append(f"  {_slug(e['source'])} {arrow}{lab} {_slug(e['target'])}")
+    out += [f"  {x}" for x in (st.get("attrs") or {}).get("styling") or []]
     return "\n".join(out) + "\n"
 
 
@@ -608,6 +746,50 @@ PARSERS = {"sql_ddl": parse_sql, "mermaid_er": parse_mermaid_er, "mermaid_flow":
 GENERATORS = {"sql_ddl": to_sql, "mermaid_er": to_mermaid_er, "mermaid_flow": to_mermaid_flow, "json_graph": to_json_graph}
 # formats whose source can be regenerated from the structure without losing meaning
 ROUND_TRIP = {"sql_ddl", "mermaid_er", "mermaid_flow", "json_graph"}
+
+
+def differences(a: dict, b: dict) -> list[str]:
+    """What the second structure says differently from the first: used to refuse a write that would lose meaning."""
+    a, b = normalise(a), normalise(b)
+
+    def nk(n):
+        cols = [(c.get("name"), c.get("type") or "text", bool(c.get("pk")), c.get("extra", "")) for c in n["attrs"].get("columns") or []]
+        return n["kind"], n["label"], n.get("group"), cols
+    na, nb = {n["id"]: nk(n) for n in a["nodes"]}, {n["id"]: nk(n) for n in b["nodes"]}
+    out = [f"element '{i}' ({na[i][1]})" for i in na if na[i] != nb.get(i)] + [f"element '{i}' appears" for i in nb if i not in na]
+    ea = sorted((e["source"], e["target"], e["label"]) for e in a["edges"])
+    eb = sorted((e["source"], e["target"], e["label"]) for e in b["edges"])
+    out += [f"connection {s} → {t}{f' ({l})' if l else ''}" for s, t, l in ea if ea.count((s, t, l)) > eb.count((s, t, l))]
+    return list(dict.fromkeys(out))
+
+
+def diff(a: dict, b: dict) -> dict:
+    """Readable difference between two revisions of one model."""
+    na, nb = {n["id"]: n for n in a.get("nodes") or []}, {n["id"]: n for n in b.get("nodes") or []}
+    name = {i: n["label"] for i, n in {**na, **nb}.items()}
+    changed = []
+    for i in na:
+        if i not in nb:
+            continue
+        x, y, notes = na[i], nb[i], []
+        for f in ("label", "kind", "group"):
+            if x.get(f) != y.get(f):
+                notes.append(f"{f}: {x.get(f) or 'none'} → {y.get(f) or 'none'}")
+        cx, cy = ({c.get("name"): c for c in n["attrs"].get("columns") or []} for n in (x, y))
+        notes += [f"column added: {c}" for c in cy if c not in cx] + [f"column removed: {c}" for c in cx if c not in cy]
+        notes += [f"column changed: {c}" for c in cx if c in cy and cx[c] != cy[c]]
+        rest = lambda n: {k: v for k, v in n["attrs"].items() if k not in ("columns", "object_id")}  # noqa: E731
+        notes += [f"{k} changed" for k in sorted(set(rest(x)) | set(rest(y))) if rest(x).get(k) != rest(y).get(k)]
+        if notes:
+            changed.append({"id": i, "label": y["label"], "changes": notes})
+    key = lambda e: (e["source"], e["target"], e.get("label") or "", e["kind"])  # noqa: E731
+    ea, eb = [key(e) for e in a.get("edges") or []], [key(e) for e in b.get("edges") or []]
+    show = lambda k: {"from": name.get(k[0], k[0]), "to": name.get(k[1], k[1]), "label": k[2] or k[3]}  # noqa: E731
+    brief = lambda n: {"id": n["id"], "label": n["label"], "kind": n["kind"]}  # noqa: E731
+    r = {"nodes_added": [brief(nb[i]) for i in nb if i not in na], "nodes_removed": [brief(na[i]) for i in na if i not in nb],
+         "nodes_changed": changed, "edges_added": [show(k) for k in dict.fromkeys(eb) if eb.count(k) > ea.count(k)],
+         "edges_removed": [show(k) for k in dict.fromkeys(ea) if ea.count(k) > eb.count(k)]}
+    return r | {"total": sum(len(v) for v in r.values())}
 
 
 def detect(filename: str, text: str) -> str:

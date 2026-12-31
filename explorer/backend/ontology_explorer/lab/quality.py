@@ -10,6 +10,7 @@ from .. import core
 from ..db import rows
 from . import templates as T
 from .sources import metadata_issues
+from .text import claim_mismatch
 
 
 def _rec(o, why):
@@ -68,6 +69,12 @@ def queue(conn: Connection, actor: dict, project_id, today: str | None = None) -
     m("unverified_claims", "Claims on approved sources not yet verified",
       [_rec(c, "unverified") for c in on_approved if c["attributes"].get("verification", "unverified") == "unverified"],
       len(on_approved), "Read the passage and mark the claim verified or disputed.")
+    from . import sources as srcmod
+    texts = {s["id"]: {x["ordinal"]: x["body"] for x in srcmod.passages(conn, s["id"])} for s in approved}
+    wrong = [(c, claim_mismatch(c["title"], c["attributes"].get("value"), c["attributes"].get("unit", ""),
+                                texts[c["src_id"]].get(c["attributes"].get("passage_ordinal") or 1, ""))) for c in on_approved]
+    m("claim_mismatch", "Claims whose amount differs from their passage", [_rec(c, w) for c, w in wrong if w], len(on_approved),
+      "Read the passage, then correct the claim's wording and value.")
     known = {o["stable_id"] for o in objs if o["type_key"] == "source"}
     arts = [o for o in objs if o["type_key"] == "artefact" and T.SRC_REF.search(o["attributes"].get("body") or "")]
     m("broken_references", "Artefacts citing sources that do not exist or were retired",

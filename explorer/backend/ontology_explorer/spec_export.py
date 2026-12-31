@@ -16,7 +16,7 @@ from pathlib import Path
 import jsonschema
 from sqlalchemy.engine import Connection
 
-from .core import ApiError, audit, load_object, load_project
+from .core import ApiError, audit, load_object, load_project, require_approver
 from .db import execute, jsonb, row, rows, scalar
 from .registry import LINK_TYPE_BY_KEY, SPEC_LINKS
 
@@ -399,6 +399,7 @@ def readiness(conn: Connection, actor: dict, feature_id) -> dict:
 
 def approve(conn: Connection, actor: dict, feature_id, reason: str, expected_fingerprint: str, label: str = "") -> dict:
     f = load_object(conn, actor, feature_id, write=True)
+    require_approver(conn, actor, f["workspace_id"])
     execute(conn, "select pg_advisory_xact_lock(hashtext(cast(:f as text)))", f=str(f["id"]))
     rd = readiness(conn, actor, feature_id)
     if not reason or not reason.strip():
