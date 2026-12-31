@@ -22,7 +22,7 @@ def questions(conn: Connection, actor: dict, project_id) -> list[dict]:
     return rows(conn, "select * from lab_key.eval_question where project_id=:p order by key", p=p["id"])
 
 
-def run(conn: Connection, actor: dict, project_id, label: str) -> dict:
+def run(conn: Connection, actor: dict, project_id, label: str, semantic: bool = False) -> dict:
     p = core.load_project(conn, actor, project_id, write=True)
     qs = questions(conn, actor, project_id)
     if not qs:
@@ -31,7 +31,7 @@ def run(conn: Connection, actor: dict, project_id, label: str) -> dict:
     disclosures = 0
     for q in qs:
         r = retrieval.retrieve(conn, actor, p["id"], q["question"], q["as_user"],
-                               q["as_of"].isoformat() if q["as_of"] else None)
+                               q["as_of"].isoformat() if q["as_of"] else None, semantic=semantic)
         lat.append(r["latency_ms"])
         subj = core.get_actor(conn, q["as_user"])
         srcs = [x["source"] for x in r["passages"]]
@@ -63,6 +63,11 @@ def run(conn: Connection, actor: dict, project_id, label: str) -> dict:
                         "forbidden_cited": sorted(cited & forb), "unauthorised": unauth, "retrieval_ok": retrieval_ok,
                         "answer_match": answer_ok, "answer": r["answer"]["text"], "latency_ms": r["latency_ms"],
                         "rubric": q["rubric"], "human": None})
+        if semantic:
+            m = r["by_meaning"]
+            sem = list(dict.fromkeys(x["source"] for x in m["passages"]))[:3]
+            results[-1] |= {"by_meaning": sem if m["status"] == "ok" else None,
+                            "by_meaning_hit": bool(exp & set(sem)) if m["status"] == "ok" and not q["expect_abstain"] else None}
     ans = [x for x in results if not x["expect_abstain"]]
     abst = [x for x in results if x["expect_abstain"]]
     matchable = [x for x in results if x["answer_match"] is not None]
@@ -77,6 +82,9 @@ def run(conn: Connection, actor: dict, project_id, label: str) -> dict:
                "answer_match": f"{sum(1 for x in matchable if x['answer_match'])}/{len(matchable)}",
                "latency_ms_median": round(statistics.median(lat), 1), "latency_ms_max": round(max(lat), 1),
                "passed": sum(1 for x in results if x["retrieval_ok"])}
+    if semantic:
+        scored = [x for x in ans if x.get("by_meaning_hit") is not None]
+        metrics["by_meaning_top3"] = f"{sum(1 for x in scored if x['by_meaning_hit'])}/{len(scored)}" if scored else "unavailable"
     state = retrieval.state_fingerprint(conn, p["id"])
     r = row(conn, """insert into eval_run(project_id, label, config, metrics, results, created_by)
                      values (:p,:l,cast(:c as jsonb),cast(:m as jsonb),cast(:r as jsonb),:u) returning id, created_at""",
@@ -121,6 +129,8 @@ def compare(conn, actor, a_id, b_id) -> dict:
 def judge(conn, actor, run_id, key: str, verdict: str, note: str) -> dict:
     if verdict not in ("correct", "partly", "incorrect"):
         raise ApiError(422, "invalid_verdict", "Verdict is correct, partly or incorrect.")
+    if actor.get("simulated") or actor.get("kind") == "service":
+        raise ApiError(403, "human_only", "A human judgement comes from a person, not from a simulated identity or an agent.")
     r = get_run(conn, actor, run_id)
     res = r["results"]
     for x in res:

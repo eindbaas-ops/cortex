@@ -571,6 +571,7 @@ export function AnswerCard({ r }: { r: any }) {
 }
 
 function RunDetail({ r }: { r: any }) {
+  const P = useProject();
   return (
     <div className="col gap">
       <AnswerCard r={r} />
@@ -578,10 +579,15 @@ function RunDetail({ r }: { r: any }) {
       <h3>Passages used</h3>
       {!r.passages.length ? <p className="muted small">None qualified.</p> : r.passages.map((p: any) => (
         <div key={p.passage_id} className="passage">
-          <div className="row gap wrap small"><Id>{p.source}</Id><b>{p.locator} {p.heading}</b><span className="muted">score {p.score} · covers {Math.round(p.coverage * 100)}% · {p.authority} · {p.effective}</span></div>
+          <div className="row gap wrap small"><button className="linkish" title="Open the source, its owner and what it affects" onClick={() => P.select(p.source_id)}><Id>{p.source}</Id></button><b>{p.locator} {p.heading}</b><span className="muted">score {p.score} · covers {Math.round(p.coverage * 100)}% · {p.authority} · {p.effective}</span></div>
           <div>{p.text}</div><div className="muted small">{p.rationale.join(" · ")}</div>
         </div>
       ))}
+      {r.by_meaning && (
+        <details className="small" open><summary>Closest in meaning{r.by_meaning.model ? ` (${r.by_meaning.model}, on this computer)` : ""}</summary>
+          <p className="muted">{r.by_meaning.detail}</p>
+          {r.by_meaning.passages.map((m: any, i: number) => <div key={i}><button className="linkish" onClick={() => P.select(m.source_id)}><Id>{m.source}</Id></button> {m.locator} {m.heading} <span className="muted">similarity {m.similarity}</span></div>)}</details>
+      )}
       {r.near_misses?.length > 0 && <div className="small muted">Closest passages that did not qualify: {r.near_misses.map((n: any) => `${n.source} ${n.locator} (covers ${Math.round(n.coverage * 100)}%)`).join(", ")}</div>}
       {r.excluded?.length > 0 && (
         <details className="small"><summary>{r.excluded.length} source{r.excluded.length === 1 ? "" : "s"} not eligible</summary>
@@ -600,6 +606,7 @@ function Ask() {
   const [asOf, setAsOf] = useState("");
   const [label, setLabel] = useState("");
   const [diag, setDiag] = useState(false);
+  const [meaning, setMeaning] = useState(false);
   const [r, setR] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const isOwner = P.project.role === "owner";
@@ -617,7 +624,7 @@ function Ask() {
   const go = async () => {
     if (!q.trim()) return;
     setBusy(true);
-    try { setR(await api.post(`/api/projects/${P.project.id}/ask`, { query: q, as_user: who || null, as_of: asOf || null, label, diagnostics: diag })); }
+    try { setR(await api.post(`/api/projects/${P.project.id}/ask`, { query: q, as_user: who || null, as_of: asOf || null, label, diagnostics: diag, semantic: meaning })); }
     catch (e: any) { toast(e.message, "error"); }
     setBusy(false);
   };
@@ -629,14 +636,15 @@ function Ask() {
         <label className="small">in force on <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} /></label>
         <input className="w-label" placeholder="Run label (optional)" value={label} onChange={(e) => setLabel(e.target.value)} />
         {isOwner && <label className="small row gap" title="Show what was hidden from this identity. Owners only."><input type="checkbox" checked={diag} onChange={(e) => setDiag(e.target.checked)} /> diagnostics</label>}
+        {session.embed_model && <label className="small row gap" title="Also list the passages closest in meaning, with the model on this computer. The answer does not use them."><input type="checkbox" checked={meaning} onChange={(e) => setMeaning(e.target.checked)} /> by meaning</label>}
         {!lab && session.llm?.provider !== "off" && <button className="btn btn-primary" onClick={askClaude} disabled={thinking || !q.trim()}
-          title={session.llm?.billing || ""}>{thinking ? "Claude is reading…" : "Ask Claude"}</button>}
+          title={session.llm?.billing || ""}>{thinking ? "Reading…" : session.llm?.provider === "ollama" ? "Ask local model" : "Ask Claude"}</button>}
         <button className={`btn ${!lab && session.llm?.provider !== "off" ? "" : "btn-primary"}`} onClick={go} disabled={busy || !q.trim()}>{busy ? "Searching…" : lab ? "Ask" : "Find passages"}</button>
       </div>
       {ai && (
         <div className="card pad col gap ai-answer">
-          <div className="row gap"><b>Claude</b><span className="pill">{ai.status?.replace(/_/g, " ")}</span>
-            {ai.llm && <span className="muted small">{ai.llm.model} via {ai.llm.provider === "claude-code" ? "Claude Code" : "Anthropic API"} · {ai.llm.seconds}s</span>}</div>
+          <div className="row gap"><b>{ai.llm?.provider === "ollama" ? "Local model" : "Claude"}</b><span className="pill">{ai.status?.replace(/_/g, " ")}</span>
+            {ai.llm && <span className="muted small">{ai.llm.model} via {({ "claude-code": "Claude Code", ollama: "Ollama on this computer" } as any)[ai.llm.provider] || "Anthropic API"} · {ai.llm.seconds}s</span>}</div>
           <div className="pre-wrap">{ai.answer}</div>
           {ai.citations?.length > 0 && <div className="small"><b>Sources</b> {ai.citations.map((c: any) => <span key={c.source + c.locator} className="pill pill-soft">{c.source} {c.locator} · {c.title}</span>)}</div>}
           {ai.gaps?.length > 0 && <div className="small"><b>Not in the sources</b><ul>{ai.gaps.map((g: string, i: number) => <li key={i}>{g}</li>)}</ul></div>}
@@ -737,18 +745,26 @@ function Evaluation() {
   const [cmp, setCmp] = useState<any>(null);
   const [pick, setPick] = useState<string[]>([]);
   const isOwner = P.project.role === "owner";
-  const go = async () => { setBusy(true); try { const r = await api.post<any>(`/api/projects/${P.project.id}/eval/runs`, { label }); setSel(r); setLabel(""); runs.reload(); } catch (e: any) { toast(e.message, "error"); } setBusy(false); };
+  const { session } = useApp();
+  const [meaning, setMeaning] = useState(false);
+  const [judging, setJudging] = useState<{ key: string; note: string } | null>(null);
+  const judge = async (key: string, verdict: string, note: string) => {
+    try { await api.post(`/api/eval/runs/${sel.id}/judge`, { key, verdict, note }); setSel(await api.get(`/api/eval/runs/${sel.id}`)); setJudging(null); toast("Your judgement is saved with this run"); }
+    catch (e: any) { toast(e.message, "error"); }
+  };
+  const go = async () => { setBusy(true); try { const r = await api.post<any>(`/api/projects/${P.project.id}/eval/runs`, { label, semantic: meaning }); setSel(r); setLabel(""); runs.reload(); } catch (e: any) { toast(e.message, "error"); } setBusy(false); };
   useEffect(() => { setCmp(null); if (pick.length === 2) api.get(`/api/eval/compare?a=${pick[0]}&b=${pick[1]}`).then(setCmp).catch(() => {}); }, [pick]);
   const metric = (m: any) => m && (
     <div className="measures">
-      {[["top3", "right source in top 3"], ["abstention", "abstained when it should"], ["unauthorised_disclosures", "unauthorised disclosures"], ["forbidden_citations", "forbidden citations"], ["answer_match", "answer content matches"], ["passed", `of ${m.questions} questions pass`]].map(([k, l]) => (
-        <div key={k} className={`measure ${(k === "unauthorised_disclosures" || k === "forbidden_citations") ? (m[k] ? "bad" : "good") : ""}`}><div className="measure-n">{String(m[k])}</div><div className="small">{l}</div></div>))}
+      {[["top3", "right source in top 3"], ["abstention", "abstained when it should"], ["unauthorised_disclosures", "unauthorised disclosures"], ["forbidden_citations", "forbidden citations"], ["answer_match", "answer content matches"], ["citation_support_rate", "answered with the right citation"], ["latency_ms_median", `ms median, ${m.latency_ms_max} ms slowest`], ...(m.by_meaning_top3 ? [["by_meaning_top3", "right source in top 3, by meaning only"]] : []), ["passed", `of ${m.questions} questions pass`]].map(([k, l]) => (
+        <div key={k} className={`measure ${(k === "unauthorised_disclosures" || k === "forbidden_citations") ? (m[k] ? "bad" : "good") : ""}`}><div className="measure-n">{k === "citation_support_rate" && m[k] != null ? `${Math.round(m[k] * 100)}%` : String(m[k])}</div><div className="small">{l}</div></div>))}
     </div>
   );
   return (
     <div className="pad col gap">
       <p className="small">The held-out questions and their expected sources live in a separate store that retrieval cannot read. Run before and after a change, then compare.</p>
-      {isOwner ? <div className="row gap"><input placeholder="Label, e.g. before synonym" value={label} onChange={(e) => setLabel(e.target.value)} /><button className="btn btn-primary" onClick={go} disabled={busy}>{busy ? "Running 22 questions…" : "Run evaluation"}</button></div>
+      {isOwner ? <div className="row gap"><input placeholder="Label, e.g. before synonym" value={label} onChange={(e) => setLabel(e.target.value)} /><button className="btn btn-primary" onClick={go} disabled={busy}>{busy ? "Running every question…" : "Run evaluation"}</button>
+        {session.embed_model && <label className="small row gap"><input type="checkbox" checked={meaning} onChange={(e) => setMeaning(e.target.checked)} /> also score {session.embed_model}</label>}</div>
         : <p className="muted small">Only the workspace owner runs the held-out evaluation.</p>}
       {runs.data?.runs?.length > 0 && (
         <table className="grid"><thead><tr><th>Compare</th><th>Run</th><th>Passed</th><th>Top 3</th><th>Abstention</th><th>Disclosures</th><th>When</th></tr></thead>
@@ -760,11 +776,16 @@ function Evaluation() {
       {sel && (
         <div className="col gap">
           <h3>{sel.label || "Run"} · {ago(sel.created_at)}</h3>{metric(sel.metrics)}
-          <table className="grid"><thead><tr><th>Q</th><th>Category</th><th>As</th><th>Result</th><th>Cited</th><th>Expected</th></tr></thead>
+          <table className="grid"><thead><tr><th>Q</th><th>Category</th><th>As</th><th>Result</th><th>Returned</th><th>Expected</th><th>Your judgement</th></tr></thead>
             <tbody>{sel.results.map((x: any) => (
-              <tr key={x.key} className={x.retrieval_ok ? "" : "selected"}><td>{x.key}</td><td className="small">{x.category.replace("_", " ")}</td><td className="small">{x.as_user}</td>
+              <React.Fragment key={x.key}><tr className={x.retrieval_ok ? "" : "selected"}><td>{x.key}</td><td className="small">{x.category.replace("_", " ")}</td><td className="small">{x.as_user}</td>
                 <td><span className={`pill ${x.retrieval_ok ? "pill-ok" : "pill-error"}`}>{x.retrieval_ok ? "pass" : "fail"}</span> <span className="small muted">{x.status}</span></td>
-                <td className="small">{x.returned.join(", ")}</td><td className="small">{x.expected.join(", ") || "abstain"}</td></tr>))}</tbody></table>
+                <td className="small">{x.returned.join(", ")}</td><td className="small">{x.expected.join(", ") || "abstain"}</td>
+                <td className="small">{x.human ? <span className="pill pill-ok">{x.human.verdict}</span> : null} <button className="btn btn-sm" aria-expanded={judging?.key === x.key} onClick={() => setJudging(judging?.key === x.key ? null : { key: x.key, note: x.human?.note || "" })}>{x.human ? "Change" : "Read and judge"}</button></td></tr>
+              {judging?.key === x.key && <tr><td colSpan={7}><div className="col gap pad-sm"><b>{x.question}</b><div className="pre-wrap">{x.answer}</div><div className="muted small">What a good answer contains: {x.rubric || "no rubric recorded"}</div>
+                <input placeholder="Why" value={judging!.note} onChange={(e) => setJudging({ key: x.key, note: e.target.value })} aria-label="Reason for your judgement" />
+                <div className="row gap">{["correct", "partly", "incorrect"].map((v) => <button key={v} className="btn btn-sm" onClick={() => judge(x.key, v, judging!.note)}>{v === "partly" ? "Partly correct" : v[0].toUpperCase() + v.slice(1)}</button>)}</div></div></td></tr>}
+              </React.Fragment>))}</tbody></table>
         </div>
       )}
     </div>

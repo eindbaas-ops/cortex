@@ -151,6 +151,8 @@ def connectors(conn, actor, project_id) -> list[dict]:
 def set_faults(conn, actor, connector_id, faults: dict, credential_state: str | None = None) -> dict:
     c, p = load_connector(conn, actor, connector_id, write=True)
     allowed = {"rate_limit_hits": int, "malformed": bool, "unmapped_permission": bool}
+    if credential_state not in (None, "valid", "revoked"):
+        raise ApiError(422, "invalid_credential_state", "The credential is valid or revoked.")
     clean = {k: allowed[k](v) for k, v in (faults or {}).items() if k in allowed}
     execute(conn, "update ingest_connector set faults=cast(:f as jsonb), credential_state=coalesce(:cs, credential_state) where id=:i",
             f=jsonb(clean), cs=credential_state, i=c["id"])

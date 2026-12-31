@@ -179,10 +179,10 @@ def session(handle: str = Depends(with_actor)):
         if settings.owner:  # you, and the fictional practice personas; nobody else can be picked
             users = [u for u in users if u["handle"] == settings.owner or u["simulated"]]
         me = row(conn, "select simulated from app_user where handle=:h", h=handle)
-    from . import llm
+    from . import llm, local_models
     from .writing import enabled as writing_enabled
     return {"actor": actor, "users": users, "product_name": settings.product_name, "owner": settings.owner or None,
-            "practising": bool(me and me["simulated"]), "llm": llm.status(), "writing": writing_enabled(),
+            "practising": bool(me and me["simulated"]), "llm": llm.status(), "embed_model": local_models.embed_model(), "writing": writing_enabled(),
             # Pieces: only for the owner of this machine, never for a practice persona.
             "composer": settings.composer if settings.owner and not (me and me["simulated"]) else None,
             "integrations": settings.integrations(), "bind": "127.0.0.1"}

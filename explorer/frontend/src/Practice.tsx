@@ -2,6 +2,7 @@
 // Learning records stay separate from operational approval: nothing here approves a source, policy or model.
 import React, { useEffect, useState } from "react";
 import { api } from "./api";
+import { ParityTest, TableEditor, TextPreview, TreeEditor, TreeTest } from "./PracticeTools";
 import { useProject } from "./Project";
 import { ago, download, Empty, ErrorBox, href, Id, Loading, navigate, useApp, useAsync } from "./util";
 
@@ -173,6 +174,7 @@ function ExerciseDetail({ e, onChanged }: { e: any; onChanged: () => void }) {
             })()}
           </section>
           {e.artefacts.length > 0 && <Artefacts e={e} attempt={a} />}
+          {e.key === "01-discovery" && <TreeTest />}{e.key === "12-platform" && <ParityTest />}{e.key === "11-enablement" && <Onboarding embedded />}
           {status === "in_progress" ? (
             <section className="col gap">
               <h3>Your rationale</h3>
@@ -199,8 +201,10 @@ function ExerciseDetail({ e, onChanged }: { e: any; onChanged: () => void }) {
                   <div><button className="btn btn-sm" onClick={() => act(() => api.post(`/api/attempts/${id}/review`, { scores, comment }), "Review recorded")}>Record review</button></div>
                 </div>
               )}
+              <div className="row gap"><button className="btn btn-sm" onClick={start}>Try again</button><span className="muted small">Starts a new attempt. This one stays as you submitted it.</span></div>
             </section>
           )}
+          {e.attempts?.length > 1 && <section><h3>Attempts</h3><ul className="small">{e.attempts.map((t: any, i: number) => <li key={t.id}>Attempt {e.attempts.length - i}: {STATUS_LABEL[t.status]}{t.submitted_at ? ` ${ago(t.submitted_at)}` : ""}{t.total ? `, ${t.passed} of ${t.total} checks` : ""}</li>)}</ul></section>}
         </>
       )}
     </div>
@@ -236,12 +240,17 @@ function ArtefactEditor({ id, open, onToggle }: { id: string; open: boolean; onT
   const [structured, setStructured] = useState<string>(o.attributes.structured ? JSON.stringify(o.attributes.structured, null, 2) : "");
   const [checks, setChecks] = useState<any[] | null>(null);
   const isText = o.attributes.body !== undefined;
+  const [review, setReview] = useState<string>(o.attributes.review_date ?? "");
+  const [mode, setMode] = useState<"edit" | "read" | "source">("edit");
+  let parsed: any = null; try { parsed = structured ? JSON.parse(structured) : null; } catch { /* shown on save */ }
+  const setParsed = (v: any) => setStructured(JSON.stringify(v, null, 2));
   const validate = async () => { try { setChecks((await api.get<any>(`/api/artefacts/${id}/validate`)).checks); } catch (er: any) { toast(er.message, "error"); } };
   const save = async () => {
     try {
       let attrs: any;
       if (isText) attrs = { body };
       else { try { attrs = { structured: JSON.parse(structured) }; } catch (er: any) { toast(`Not valid JSON: ${er.message}`, "error"); return; } }
+      if (review !== (o.attributes.review_date ?? "")) attrs.review_date = review || null;
       await P.patchObject(o, { attributes: attrs }, "Artefact edit");
       toast(`Saved ${o.stable_id}`); validate();
     } catch (er: any) { toast(er.message, "error"); }
@@ -251,7 +260,11 @@ function ArtefactEditor({ id, open, onToggle }: { id: string; open: boolean; onT
       <button className="row gap linkish block" onClick={onToggle} aria-expanded={open}><Id>{o.stable_id}</Id><b>{o.title}</b><span className="muted small">{o.attributes.template} · revision {o.revision_no}</span></button>
       {open && (
         <div className="col gap mt">
-          {isText ? <textarea rows={14} className="code-edit" value={body} onChange={(x) => setBody(x.target.value)} aria-label="Artefact text" />
+          <div className="row gap"><div className="tabs inline">{([["edit", "Edit"], ...(isText ? [["read", "Preview"]] : [["source", "Source"]])] as [any, string][]).map(([k, l]) => <button key={k} className={`tab ${mode === k ? "active" : ""}`} aria-pressed={mode === k} onClick={() => setMode(k)}>{l}</button>)}</div>
+            <span className="grow" /><label className="small">Review on <input type="date" value={review} onChange={(x) => setReview(x.target.value)} /></label></div>
+          {isText && mode === "read" ? <TextPreview body={body} /> : !isText && mode === "edit" && parsed?.columns ? <TableEditor value={parsed} onChange={setParsed} />
+            : !isText && mode === "edit" && parsed?.tree ? <TreeEditor value={parsed} onChange={setParsed} />
+            : isText ? <textarea rows={14} className="code-edit" value={body} onChange={(x) => setBody(x.target.value)} aria-label="Artefact text" />
             : <textarea rows={14} className="code-edit" value={structured} onChange={(x) => setStructured(x.target.value)} aria-label="Artefact table" spellCheck={false} />}
           <div className="row gap"><button className="btn btn-primary btn-sm" onClick={save}>Save and validate</button><button className="btn btn-sm" onClick={validate}>Validate</button>
             <span className="muted small">Cite sources as SRC-001 §2. Dates as YYYY-MM-DD. Names and contact details are flagged.</span></div>
@@ -274,12 +287,13 @@ function Skills() {
     <div className="pad col gap">
       <p className="small">{data.note}</p>
       <table className="grid">
-        <thead><tr><th>Competency</th><th>Technical work</th><th>Adoption with people</th><th>Evidence</th></tr></thead>
+        <thead><tr><th>Competency</th><th>Technical work</th><th>Adoption with people</th><th>Exercises, evidence and next step</th></tr></thead>
         <tbody>{data.competencies.map((c: any) => (
           <tr key={c.key}><td>{c.label}{!c.core && <span className="muted small"> (additional)</span>}</td>
             <td><div className="state-bar" title={c.technical_state}>{data.states.slice(1).map((s: string, i: number) => <span key={s} className={i < idx(c.technical_state) ? "on" : ""} />)}</div><span className="small">{c.technical_state.replace(/_/g, " ")}</span></td>
             <td><span className="small">{c.adoption_state.replace(/_/g, " ")}</span></td>
-            <td className="small">{c.exercises.map((x: any) => <span key={x.key} className={`pill ${x.status === "reviewed" || x.status === "submitted" ? "pill-ok" : ""}`}>{x.module} {x.status ? STATUS_LABEL[x.status] || x.status : ""}</span>)}</td></tr>))}</tbody>
+            <td className="small">{c.exercises.map((x: any) => <div key={x.exercise} className="skill-row"><button className="linkish" onClick={() => P.setView("practice", { tab: "exercises", ex: x.exercise })}>{x.title}</button> <span className={`pill ${x.state === "unattempted" ? "" : "pill-ok"}`}>{x.state.replace(/_/g, " ")}</span>
+              {x.artefacts?.length > 0 && <span className="muted"> {x.artefacts.map((t: any) => t.stable_id || t).join(", ")}</span>}<div className="muted">{x.state === "unattempted" ? "" : `Verified by ${x.verification}. `}{x.gaps?.length ? `${x.gaps.length} check${x.gaps.length === 1 ? "" : "s"} open. ` : ""}Next: {x.next}</div></div>)}</td></tr>))}</tbody>
       </table>
       <p className="muted small">{data.disclaimer}</p>
     </div>
@@ -288,19 +302,23 @@ function Skills() {
 
 // ---------------------------------------------------------------- onboarding
 
-function Onboarding() {
+const ONBOARDING_TASKS = ["Find the current policy", "Submit a correction", "Schedule a review", "Follow-up: do a maintenance check later"];
+
+function Onboarding({ embedded = false }: { embedded?: boolean }) {
   const P = useProject();
   const { toast } = useApp();
   const list = useAsync(() => api.get<any>(`/api/projects/${P.project.id}/onboarding`), [P.project.id]);
   const [f, setF] = useState({ mode: "solo_simulation", consent: false, participant_code: "", duration_min: 30, completed: true, errors: 0, questions: "", assistance: "" });
+  const [tasks, setTasks] = useState(ONBOARDING_TASKS.map((t) => ({ task: t, result: "", minutes: "" })));
   const save = async () => {
     try {
-      await api.post(`/api/projects/${P.project.id}/onboarding`, { ...f, duration_s: f.duration_min * 60, questions: f.questions.split("\n").filter(Boolean), assistance: f.assistance.split("\n").filter(Boolean) });
+      await api.post(`/api/projects/${P.project.id}/onboarding`, { ...f, tasks: tasks.filter((t) => t.result).map((t) => ({ ...t, minutes: Number(t.minutes) || null })), duration_s: f.duration_min * 60, questions: f.questions.split("\n").filter(Boolean), assistance: f.assistance.split("\n").filter(Boolean) });
       toast("Session recorded"); list.reload();
     } catch (e: any) { toast(e.message, "error"); }
   };
   return (
-    <div className="pad col gap">
+    <div className={embedded ? "col gap" : "pad col gap"}>
+      {embedded && <h3>Onboarding session</h3>}
       <p className="small">Record a contributor onboarding session. A solo simulation is you playing the newcomer. An observed session needs the participant's consent and an anonymous code (P-01), never a name. Nothing is invented: only what you enter is stored.</p>
       <div className="form-grid">
         <label>Mode<select value={f.mode} onChange={(e) => setF({ ...f, mode: e.target.value })}><option value="solo_simulation">Solo simulation</option><option value="observed">Observed, with consent</option></select></label>
@@ -310,13 +328,17 @@ function Onboarding() {
         <label>Errors<input type="number" min={0} value={f.errors} onChange={(e) => setF({ ...f, errors: Number(e.target.value) })} /></label>
         <label className="row gap"><input type="checkbox" checked={f.completed} onChange={(e) => setF({ ...f, completed: e.target.checked })} /> Completed the task</label>
       </div>
+      <table className="grid"><thead><tr><th>Task, using only the guide</th><th>Result</th><th>Minutes</th></tr></thead>
+        <tbody>{tasks.map((t, i) => <tr key={t.task}><td>{t.task}</td>
+          <td><select value={t.result} aria-label={`Result: ${t.task}`} onChange={(e) => setTasks(tasks.map((x, k) => (k === i ? { ...x, result: e.target.value } : x)))}><option value="">Not done</option><option value="alone">Done alone</option><option value="with help">Done with help</option><option value="failed">Tried, not finished</option></select></td>
+          <td><input className="w-num" type="number" min={0} value={t.minutes} aria-label={`Minutes: ${t.task}`} onChange={(e) => setTasks(tasks.map((x, k) => (k === i ? { ...x, minutes: e.target.value } : x)))} /></td></tr>)}</tbody></table>
       <textarea rows={3} placeholder="Questions they asked (one per line)" value={f.questions} onChange={(e) => setF({ ...f, questions: e.target.value })} />
       <textarea rows={2} placeholder="Help they needed (one per line)" value={f.assistance} onChange={(e) => setF({ ...f, assistance: e.target.value })} />
       <div><button className="btn btn-primary" onClick={save}>Record session</button></div>
       <h3>Sessions</h3>
       {!list.data?.sessions?.length ? <p className="muted small">None recorded.</p> : (
-        <table className="grid"><thead><tr><th>When</th><th>Mode</th><th>Participant</th><th>Minutes</th><th>Completed</th><th>Errors</th></tr></thead>
-          <tbody>{list.data.sessions.map((s: any) => <tr key={s.id}><td className="small">{ago(s.started_at)}</td><td>{s.mode.replace("_", " ")}</td><td>{s.participant_code}</td><td>{s.duration_s ? Math.round(s.duration_s / 60) : ""}</td><td>{s.completed ? "yes" : "no"}</td><td>{s.errors}</td></tr>)}</tbody></table>
+        <table className="grid"><thead><tr><th>When</th><th>Mode</th><th>Participant</th><th>Minutes</th><th>Completed</th><th>Errors</th><th>Tasks</th></tr></thead>
+          <tbody>{list.data.sessions.map((s: any) => <tr key={s.id}><td className="small">{ago(s.started_at)}</td><td>{s.mode.replace("_", " ")}</td><td>{s.participant_code}</td><td>{s.duration_s ? Math.round(s.duration_s / 60) : ""}</td><td>{s.completed ? "yes" : "no"}</td><td>{s.errors}</td><td className="small">{(s.tasks || []).map((t: any) => <div key={t.task}>{t.task}: {t.result}</div>)}</td></tr>)}</tbody></table>
       )}
     </div>
   );

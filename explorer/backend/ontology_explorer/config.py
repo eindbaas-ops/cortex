@@ -26,7 +26,7 @@ class Settings:
         return [
             {"key": "claude", "label": "Claude", "enabled": ai["provider"] != "off",
              "state": {"claude-code": f"Claude Code on this machine ({ai['model']})", "anthropic": f"Anthropic API ({ai['model']})",
-                       "off": "not set up"}[ai["provider"]],
+                       "ollama": f"a model on this computer ({ai['model']})", "off": "not set up"}[ai["provider"]],
              "note": (ai["billing"] or "") + " Runs only when you ask, from Ask or Draft requirements."},
             {"key": "cortex", "label": "CORTEX code", "enabled": True, "state": "read from the repository",
              "note": "Components, tests and schema are read from your Cortex repository; the repository is never written."},

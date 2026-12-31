@@ -75,6 +75,7 @@ class AskIn(BaseModel):
     as_of: str | None = None
     diagnostics: bool = False
     save: bool = True
+    semantic: bool = False
     label: str = ""
 
 
@@ -142,6 +143,7 @@ class SkipIn(BaseModel):
 
 class EvalIn(BaseModel):
     label: str = ""
+    semantic: bool = False
 
 
 class JudgeIn(BaseModel):
@@ -296,8 +298,8 @@ def trace(cid: str, handle: str = A):
 @router.post("/api/projects/{pid}/ask")
 def ask(pid: str, body: AskIn, handle: str = A):
     if body.save:
-        return run(handle, retrieval.run_and_save, pid, body.query, body.as_user, body.as_of, body.label, body.diagnostics)
-    return run(handle, retrieval.retrieve, pid, body.query, body.as_user, body.as_of, body.diagnostics)
+        return run(handle, retrieval.run_and_save, pid, body.query, body.as_user, body.as_of, body.label, body.diagnostics, body.semantic)
+    return run(handle, retrieval.retrieve, pid, body.query, body.as_user, body.as_of, body.diagnostics, True, body.semantic)
 
 
 @router.get("/api/projects/{pid}/runs")
@@ -609,7 +611,7 @@ def eval_questions(pid: str, handle: str = A):
 
 @router.post("/api/projects/{pid}/eval/runs")
 def eval_run(pid: str, body: EvalIn, handle: str = A):
-    return run(handle, evaluation.run, pid, body.label)
+    return run(handle, evaluation.run, pid, body.label, body.semantic)
 
 
 @router.get("/api/projects/{pid}/eval/runs")
@@ -635,6 +637,13 @@ def eval_judge(rid: str, body: JudgeIn, handle: str = A):
 @router.post("/api/projects/{pid}/mcp/parity")
 def mcp_parity(pid: str, handle: str = A):
     return run(handle, mcp.parity, pid)
+
+
+@router.get("/api/projects/{pid}/mcp/parity")
+def mcp_parity_latest(pid: str, handle: str = A):
+    def f(conn, actor):
+        return {"parity": mcp.latest_parity(conn, core.load_project(conn, actor, pid)["id"])}
+    return run(handle, f)
 
 
 @router.get("/api/mcp/tools")
