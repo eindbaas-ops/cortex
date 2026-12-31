@@ -11,7 +11,7 @@ Run every command from `explorer/`. On Ramon's Mac, ports 8765 and 54329 are tak
 | What | Command |
 |---|---|
 | Start (migrates, seeds missing examples, serves UI and API) | `scripts/explorer start` then open http://127.0.0.1:8765 (Mac: http://127.0.0.1:8790) |
-| Test (57 backend tests on a throwaway database) | `scripts/explorer test` |
+| Test (on a throwaway database) | `scripts/explorer test` |
 | Backup | `scripts/explorer backup` → `.data/backups/explorer-<time>.dump` |
 | Roll back, preferred | `scripts/explorer restore <dump>` then check out the matching commit, then `start` |
 | Roll back, schema only | `scripts/explorer downgrade 0001_core` (drops Phase 2 tables and lab records; Phase 1 data stays) |
@@ -57,59 +57,90 @@ Requirements and Trace appear only when the project has requirements, and Data o
 
 ## Model library: what is operational
 
-Each type below was implemented and then tested by round-trip, perspectives and export.
+Each type was implemented and then tested on import, perspectives, edit and export (`tests/test_model_library2.py`,
+`tests/test_library.py`).
 
-| Model type | Import / edit formats | Generated from live entities | Perspectives |
+| Model type | Draw and edit | Also reads (original kept) | Generated from project records |
 |---|---|---|---|
-| ER diagram | Mermaid ER, SQL DDL, JSON graph | tables and columns | diagram, table, Mermaid, SQL, JSON |
-| PostgreSQL schema | SQL DDL | latest catalogue snapshot | diagram, table, SQL, Mermaid, JSON |
-| Process flow / decision tree | Mermaid flowchart, JSON graph | processes; policies and thresholds | diagram, steps, table, Mermaid, JSON |
-| Software architecture | Mermaid flowchart, JSON graph | services, skills, data read and written | diagram, matrix, table, Mermaid, JSON |
-| Ontology / taxonomy | JSON graph | objects and relations; concepts | diagram, tree, matrix, table, SKOS Turtle, JSON |
-| Traceability | (generated only) | features → tests → implementations | matrix, diagram, table, JSON |
-| n8n workflow | n8n JSON (original kept byte for byte) | — | diagram, steps, table, original, JSON |
-| Agent workflow | JSON graph, Mermaid flowchart | — | diagram, steps, table, Mermaid, JSON |
-| API contract | OpenAPI JSON (original kept) | — | diagram, table, original, JSON |
+| ER diagram, PostgreSQL schema | SQL DDL, Mermaid ER, JSON graph | | tables and columns; latest catalogue snapshot |
+| Process flow, decision tree | Mermaid flowchart, JSON graph | BPMN 2.0, draw.io, PlantUML | processes, features and concepts that describe a flow; policies and thresholds |
+| Software architecture | Mermaid flowchart, JSON graph | draw.io, PlantUML | services, skills, data read and written |
+| Ontology, taxonomy | JSON graph | RDF Turtle (OWL, SKOS) | objects and relations; concepts |
+| Capability map, strategy map | Mermaid flowchart, JSON graph | draw.io, PlantUML | flow groups; goals and what serves them |
+| Traceability | generated only | | features, tests, implementations |
+| n8n workflow, agent workflow | agent: Mermaid flowchart, JSON graph | n8n JSON | |
+| API contract, JSON Schema | | OpenAPI JSON and YAML, JSON Schema | |
 
-- Every model has a stable ID (`MOD-nnn`), kind, revision, owner and provenance. It also records links to the
-  objects it models, its dependencies, the requirements it serves, and an append-only approval pinned to a
-  revision.
-- An imported original is never rewritten. Edits create a new revision, and the original file stays
-  downloadable.
-- Visual editing means drag, automatic layout and saving the layout. Content edits go through the source
-  editor or the structure (JSON) editor. Both are validated, and a parse error reports its line number.
-- Agents get the **approved** revision only, in format `explorer.model/v1` (`schemas/model.v1.schema.json`).
-  When a model changed after approval, agents still get the approved revision, and the catalogue says
-  "changed since approval".
-- Mermaid perspectives are drawn by the bundled Mermaid library, with the text one click away. The **diagram**
-  perspective keeps the app's own deterministic layered layout.
-- Not implemented: draw.io, PlantUML, BPMN XML and YAML OpenAPI.
+- **Draw** adds, connects, renames and removes elements, edits columns, and has undo. Every action is also in the
+  list beside the canvas, for keyboard and screen reader. Saving asks for a reason and makes a new revision.
+- **Editable copy** turns a generated or imported model into one you can draw on. The original stays as it was.
+- **History** compares two revisions by element and by line. **Details** holds owner, requirements and dependencies.
+- **Model library › Coverage by project** shows which kinds of model each project has and lacks.
+- SQL edits keep defaults, checks, foreign-key actions, indexes and types. If saving would lose something, the save
+  is refused with the reason. Comments inside a source are not carried over by a drawing; earlier revisions keep them.
+- Only a person who owns the workspace can approve. An agent or a simulated identity gets `approver_only`.
+- Agents get the **approved** revision only, as `explorer.model/v1`. While a newer revision waits, they keep
+  getting the approved one.
+- Read-only on purpose: draw.io, PlantUML, BPMN, Turtle, n8n, OpenAPI and JSON Schema are not written back in their
+  own format, except ontologies, which export as Turtle. PlantUML activity diagrams and `!include` are refused.
+
+## Optional local models (off by default)
+
+Add to `local.env` and restart. Both use Ollama on this computer; other addresses are refused.
+
+```
+EXPLORER_EMBED_MODEL=bge-m3        # lists passages closest in meaning, and scores them in Evaluation
+EXPLORER_LLM=ollama                # answers "Ask" with a local model instead of Claude
+EXPLORER_LLM_MODEL=qwen3.5:9b-q4_K_M
+```
+
+The deterministic answer never uses the embedding results. Permissions are applied first, so a restricted passage
+never reaches a model. Without Ollama everything else works the same.
+
+## Capability matrix (2026-12-31)
+
+| Requirement | State | Evidence |
+|---|---|---|
+| Registry: stable IDs, types, versions, owner, provenance, dependencies, requirements | working | `library.py`, `test_library.py` |
+| Visual, structured and source editing, layout, import, export | working | `ModelCanvas.tsx`, `layout.ts`, `test_model_library2.py` |
+| Portfolio catalogue and coverage | working | `/api/library`, `/api/library/coverage` |
+| Agents read approved versions only | working | `/api/agent/models`, MCP `get_model` |
+| Modules 01 to 12 and the transfer case can be finished in the app | working | `test_practice_all.py` completes every one |
+| Policy change reaches answers, claims and saved answers | working | `test_08_policy_change_reaches_answers` |
+| Held-out evaluation with human judgement | working | 22 questions; judgement refused for agents |
+| Works with outside network blocked | working | full test run under a network-denying sandbox |
+| n8n demonstration workflow | unverified | parsed and replayed offline; never run in n8n (not installed here) |
+| Hosted Slack, Gong, Drive, Notion | fixture only | connectors marked `simulated` |
+| Observed onboarding with a real participant | missing | needs a consenting person |
+| Real authentication | missing | the identity selector is a simulation |
 
 ## Fixtures, simulations and what is unverified
 
-- **Synthetic:** both practice cases, all personas, the scale workspace, and every ingestion connector. The
-  connectors replay fixtures and are marked `simulated: true`.
-- **Real and local:** retrieval, permissions, redaction, evaluation, the leak probe, the webhook endpoint, the
-  MCP server on stdio, model parsing and generation, and approvals.
-- **Unverified:**
-  - The n8n example workflow has not been run in a real n8n.
-  - The MCP server has not been connected to a desktop MCP client; parity was tested in-process, 12 of 12.
-  - Generated SQL was executed only inside a rolled-back transaction in a scratch schema.
-  - The tablet layout was checked in emulation (iPad, landscape), not on a device.
-- **Not authentication:** the identity selector is labelled "simulation". A sign-off is a local record, not
-  an organisational approval.
+- **Synthetic:** both practice cases, all personas, the scale workspace, and every ingestion connector.
+- **Real and local:** retrieval, permissions, redaction, evaluation, the leak probe, the webhook endpoint, the MCP
+  server, model parsing and generation, and approvals.
+- **Unverified:** the workflow in a real n8n; a physical tablet (checked at 820 pixels wide in emulation); any
+  organisation's real content.
+- **Not authentication:** a sign-off is a local record, not an organisational approval.
 
-## Continuation note (if this work is picked up cold)
+## Update and rollback for this version
 
-Branch `claude/project-thread-p0ejfq`; all work is committed and pushed. 57 tests pass. Open items, in order:
+No migration. Two new Python packages: `pyyaml` and `rdflib`.
 
-1. Model diagrams: add node and edge creation directly on the canvas. Today content changes go through the
-   source or structure editor.
-2. Add draw.io and PlantUML import, keeping the original the same way n8n and OpenAPI originals are kept.
-3. Run `examples/n8n/delta-ingest-demo.json` in a local n8n, then record the result in VERIFICATION.md.
-4. Connect `scripts/explorer mcp` to a desktop MCP client and repeat the parity test there.
-5. Real authentication would replace the actor header (ARCHITECTURE D13). This is required before anyone
-   other than Ramon uses the app.
+1. `scripts/explorer backup`, then `scripts/explorer stop`
+2. `git fetch` and check out the new commit, then `scripts/explorer setup` and `scripts/explorer start`
+3. Roll back: `scripts/explorer stop`, check out `f2aea93`, `scripts/explorer setup`, `scripts/explorer start`. The older
+   version opened a database holding the new models without errors. For the data as it was, `scripts/explorer restore <dump>` first.
+
+## Continuation note
+
+Everything above is committed on `claude/explorer-model-library`. Next, in order:
+
+1. Run `examples/n8n/delta-ingest-demo.json` in a local n8n and record the result here.
+2. Do one observed onboarding session with a consenting person (Practice › Onboarding).
+3. Real authentication (ARCHITECTURE D13), needed before anyone else uses the app.
+
+Check the state with `scripts/explorer test`.
 
 ## The first 30-minute practice session you can run yourself
 

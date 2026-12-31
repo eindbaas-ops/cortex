@@ -162,11 +162,15 @@ export function ParityTest() {
 
 // ---------------------------------------------------------------- plain preview of a text artefact
 
-export function TextPreview({ body }: { body: string }) {
+/** Text with its record IDs as links that open the record beside the text. */
+export function Linked({ text }: { text: string }) {
   const P = useProject();
-  const cite = (s: string) => s.split(/(\bSRC-\d{3,}\b)/).map((t, i) => {
-    const o = /^SRC-\d{3,}$/.test(t) ? P.objects.find((x) => x.stable_id === t) : null;
-    return o ? <button key={i} className="linkish" onClick={() => P.select(o.id)}><Id>{t}</Id></button> : t;
-  });
-  return <div className="text-preview">{body.split("\n").map((l, i) => { const h = l.match(/^(#{1,3})\s+(.*)/); return h ? <h4 key={i}>{h[2]}</h4> : l.trim() ? <p key={i}>{cite(l)}</p> : null; })}</div>;
+  return <>{text.split(/(\b[A-Z]{2,5}-\d{3,}\b)/).map((t, i) => {
+    const o = i % 2 ? P.objects.find((x) => x.stable_id === t) : null;
+    return o ? <button key={i} className="linkish id-link" title={o.title} onClick={() => P.select(o.id)}><Id>{t}</Id></button> : t;
+  })}</>;
+}
+
+export function TextPreview({ body }: { body: string }) {
+  return <div className="text-preview">{body.split("\n").map((l, i) => { const h = l.match(/^(#{1,3})\s+(.*)/); return h ? <h4 key={i}>{h[2]}</h4> : l.trim() ? <p key={i}><Linked text={l} /></p> : null; })}</div>;
 }

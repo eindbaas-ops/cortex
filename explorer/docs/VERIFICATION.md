@@ -116,3 +116,32 @@ downgrade failed on a populated database.
 
 Unverified: running in a real n8n, a desktop MCP client, physical tablets, and any real organisation's content.
 See [PHASE2.md](PHASE2.md).
+
+# Model library and practice verification (2026-12-31)
+
+Automated: `scripts/explorer test` → **132 passed, 1 skipped**, also with outside network access blocked.
+Everything ran on a separate copy with its own ports; the installed app was not touched.
+
+| Claim | How it was checked | Result |
+|---|---|---|
+| Every exercise can be finished, and none passes untouched | `test_practice_all.py`: all 12 modules, first session and transfer case | all checks reachable; 13 of 13 fail before the work is done |
+| Data survives | fingerprint of all records and links outside the practice case: before, after restart, after backup and restore, after case reset | identical each time |
+| Rollback | the previous version opened a database written by this one: every project graph, model list and model | 54 requests, 0 errors |
+| SQL edits lose nothing | generated SQL and the original executed in PostgreSQL, catalogues compared | identical |
+| Drawing, history, import by keyboard, 820-pixel width | in a browser | works |
+| Local embeddings (`bge-m3`) on the untouched case | 22 held-out questions | right source in top 3: 16/16 by meaning, 14/16 by the deterministic baseline; answers unchanged |
+
+The emergency-repair question for €3,200, asked as Support and as the support agent (same result for both):
+
+| Moment | Expected | Got |
+|---|---|---|
+| Start, in English | yes, limit €5,000 | "Yes. €3,200 is within the €5,000 limit", SRC-001 |
+| Start, `spoedreparatie` | the wrong, old rule | €2,500 from SRC-002 |
+| After linking the synonym | abstain | abstains, `conflicting_sources` |
+| After resolving authority | current rule | €5,000 from SRC-001 |
+| After the policy change to €3,000 | no | "No. €3,200 is above the €3,000 limit", SRC-001 |
+| Supplier rate, not permitted for either | abstain without naming the source | abstains |
+
+Found and fixed: after a policy change, an answer could still quote €5,000 because the claim's value was updated
+but its wording was not. Such a claim is now left out, named in the answer's notes, and listed under Quality. Also
+fixed: agents could approve models; an unknown credential state caused a server error; model links in the UI showed no ID.

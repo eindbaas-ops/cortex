@@ -174,7 +174,7 @@ export function ModelCanvas({ initial, format, positions, dir, nodeTypes, onSave
       <div className="canvas-grid">
         <div className="canvas-area">
           <ReactFlowProvider>
-            <ReactFlow nodes={[...groupBoxes(st, pos), ...ns]} edges={edges} nodeTypes={nodeTypes} fitView minZoom={0.1} proOptions={{ hideAttribution: true }} deleteKeyCode={null} connectionMode={ConnectionMode.Loose}
+            <ReactFlow nodes={[...groupBoxes(st, pos), ...ns]} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={{ maxZoom: 1.2 }} minZoom={0.1} proOptions={{ hideAttribution: true }} deleteKeyCode={null} connectionMode={ConnectionMode.Loose}
               onNodesChange={(ch) => setNs((cur) => cur.map((n) => { const c: any = ch.find((x: any) => x.id === n.id && x.type === "position" && x.position); return c ? { ...n, position: c.position } : n; }))}
               onNodeDragStop={(_, n) => { const o = pos[n.id]; if (!o || Math.abs(o.x - n.position.x) + Math.abs(o.y - n.position.y) > 1) change((d) => { d.pos[n.id] = { ...n.position }; }); }}
               onNodeClick={(_, n) => setSel({ type: "node", id: n.id })} onEdgeClick={(_, e) => setSel({ type: "edge", id: e.id })} onPaneClick={() => setSel(null)}

@@ -236,6 +236,13 @@ def test_08_policy_change_reaches_answers(lab):
     rev = lab.ok(lab.c.get(f"/api/sources/{lab.ids['SRC-001']}"))["revision_no"]
     for c in ("CLM-001", "CLM-004", "CLM-006", "CLM-010"):
         lab.patch(c, source_revision=rev, **({"value": "3000"} if c == "CLM-001" else {}))
+    half = lab.ask("spoedreparatie", "dps-support")["answer"]
+    assert "5,000" not in half["text"] and any("CLM-001 was left out" in u for u in half["uncertainty"]), "old wording is never quoted"
+    assert any("CLM-001" in f for f in lab.failed(aid))
+    o = obj(lab.c, lab.ids["CLM-001"])
+    lab.ok(lab.c.patch(f"/api/objects/{o['id']}", json={"expected_version": o["lock_version"], "reason": "Follow the passage",
+           "title": "A property manager may authorise an emergency repair up to €3,000 including VAT."}))
+    assert "€3,000" in lab.ask("spoedreparatie", "dps-support")["answer"]["text"]
     for who in old:
         assert "No. €3,200" in lab.ask(q, who)["answer"]["text"], who
     for a in ans:

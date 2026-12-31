@@ -288,6 +288,8 @@ def checks_quality(conn, actor, p, attempt):
                     if s1 and r["rv"] < (rev or 0) and sources.text_changed(conn, s1["id"], r["rv"], rev, r["ord"])]
     out.append(chk("claims_rechecked", "Claims on SRC-001 point at its current revision", not stale_claims,
                    ", ".join(r["stable_id"] for r in stale_claims)))
+    out.append(chk("claim_text", "Every claim says the same amount as its passage", m["claim_mismatch"]["numerator"] == 0,
+                   "; ".join(f"{r['stable_id']}: {r['why']}" for r in m["claim_mismatch"]["records"])))
     ans = retrieval.answers(conn, actor, pid)
     out.append(chk("answers", "Saved answers exist and none still needs revalidation", ans and not [a for a in ans if a["status"] != "current"],
                    f"{len(ans)} saved, {len([a for a in ans if a['status'] != 'current'])} need revalidation"))
@@ -508,7 +510,9 @@ EXERCISES: list[Exercise] = [
              ["Governance › Quality: fix owners and expired guidance.", "Mark CLM-003 disputed and record the decision.",
               "Publish SRC-001 revision 2 (e.g. limit €3,000 from 2027-01-01) and update its claims.",
               "Revalidate saved answers."],
-             ["Save an answer in Retrieval first so there is something to revalidate."], ["SRC-001", "CLM-003"], "governance",
+             ["Save an answer in Retrieval first so there is something to revalidate.",
+              "A claim has wording and a value. Both have to follow the passage.",
+              "SRC-005 was an exact copy. What is it after you change the original?"], ["SRC-001", "CLM-003"], "governance",
              checks_quality, ["Rationale for the disagreement is recorded"], ["decision_record"]),
     Exercise("09-retrieval", "09", "Retrieval for people and agents", ["knowledge", "mcp"],
              "Compare what a support employee and the support agent identity retrieve, with citations, dates and abstentions.",

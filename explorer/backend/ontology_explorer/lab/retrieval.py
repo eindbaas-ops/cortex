@@ -23,7 +23,7 @@ from ..core import ApiError
 from ..db import jsonb, row, rows
 from . import sources as srcmod
 from . import vocab
-from .text import contains_phrase, money, parse_amount, phrase, tokens
+from .text import claim_mismatch, contains_phrase, money, parse_amount, phrase, tokens
 
 K1, B = 1.2, 0.75
 EXPANSION_WEIGHT = 0.7
@@ -295,6 +295,10 @@ def compose(conn, subject, p, relevant, also_matched, amount, query) -> dict:
                 conn, x["source_id"], a["source_revision"], x["revision_no"], a.get("passage_ordinal") or 1):
             stale.append(f"{c['stable_id']} was extracted from revision {a['source_revision']} of {x['source']}; "
                          f"the source is now revision {x['revision_no']}. Re-check the claim.")
+            continue
+        wrong = claim_mismatch(c["title"], a.get("value"), a.get("unit", ""), x["text"])
+        if wrong:
+            stale.append(f"{c['stable_id']} was left out: {wrong}. Correct the claim.")
             continue
         if a.get("kind") == "interpretation":
             interp.append(f"{c['stable_id']} is an interpretation, not a rule: “{c['title']}”.")

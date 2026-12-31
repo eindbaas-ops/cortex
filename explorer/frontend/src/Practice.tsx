@@ -2,7 +2,7 @@
 // Learning records stay separate from operational approval: nothing here approves a source, policy or model.
 import React, { useEffect, useState } from "react";
 import { api } from "./api";
-import { ParityTest, TableEditor, TextPreview, TreeEditor, TreeTest } from "./PracticeTools";
+import { Linked, ParityTest, TableEditor, TextPreview, TreeEditor, TreeTest } from "./PracticeTools";
 import { useProject } from "./Project";
 import { ago, download, Empty, ErrorBox, href, Id, Loading, navigate, useApp, useAsync } from "./util";
 
@@ -62,10 +62,10 @@ export function GuidedPanel({ view }: { view: string }) {
       </div>
       {open && (
         <div className="guided-grid">
-          <div><h3>Goal</h3><p>{e.goal}</p><h3>Situation</h3><p className="small">{e.situation}</p></div>
+          <div><h3>Goal</h3><p>{e.goal}</p><h3>Situation</h3><p className="small"><Linked text={e.situation} /></p></div>
           <div><h3>{e.scenario === "transfer" ? "What you already know" : "Worked example"}</h3><p className="small">{e.example}</p><p className="small muted">{e.concept}</p></div>
-          <div><h3>Task</h3><ol className="small">{(e.task || []).map((t: string, i: number) => <li key={i}>{t}</li>)}</ol>
-            {hints.map((h) => <p key={h.n} className="small hint">Hint {h.n}: {h.text}</p>)}
+          <div><h3>Task</h3><ol className="small">{(e.task || []).map((t: string, i: number) => <li key={i}><Linked text={t} /></li>)}</ol>
+            {hints.map((h) => <p key={h.n} className="small hint">Hint {h.n}: <Linked text={h.text} /></p>)}
             <div className="row gap">{hints.length < (e.hint_count || 0) && <button className="btn btn-sm" onClick={hint}>Hint {hints.length + 1} of {e.hint_count}</button>}
               <button className="btn btn-sm btn-primary" onClick={runCheck}>Check my work</button></div>
             {checks && <><div className="small"><b>{checks.passed} of {checks.total} checks pass</b></div><Checks checks={checks.checks} /></>}
@@ -155,9 +155,9 @@ function ExerciseDetail({ e, onChanged }: { e: any; onChanged: () => void }) {
       <div className="row gap wrap"><span className="pill pill-soft">Module {e.module}</span><h2>{e.title}</h2><span className="pill">{STATUS_LABEL[status]}</span>
         <span className="muted small">{e.competencies.join(" · ")}</span></div>
       <div className="two-col">
-        <div><h3>Goal</h3><p>{e.goal}</p><h3>Situation</h3><p>{e.situation}</p><h3>Why it matters</h3><p className="small">{e.concept}</p></div>
+        <div><h3>Goal</h3><p>{e.goal}</p><h3>Situation</h3><p><Linked text={e.situation} /></p><h3>Why it matters</h3><p className="small">{e.concept}</p></div>
         <div><h3>{e.scenario === "transfer" ? "What you already know" : "Worked example (a different domain)"}</h3><p className="small">{e.example}</p>
-          <h3>Task</h3><ol className="small">{e.task.map((t: string, i: number) => <li key={i}>{t}</li>)}</ol>
+          <h3>Task</h3><ol className="small">{e.task.map((t: string, i: number) => <li key={i}><Linked text={t} /></li>)}</ol>
           {e.view !== "practice" && <button className="btn btn-sm" onClick={() => P.setView(e.view)}>Work in {e.view} →</button>}</div>
       </div>
       {status === "not_started" ? <div><button className="btn btn-primary" onClick={start}>Start this exercise</button> <span className="muted small">Starting records the time; hints you open are recorded with your attempt.</span></div> : (
@@ -167,7 +167,7 @@ function ExerciseDetail({ e, onChanged }: { e: any; onChanged: () => void }) {
               {hints.length < e.hint_count && status === "in_progress" && <button className="btn btn-sm" onClick={() => act(() => api.post(`/api/attempts/${id}/hint/${hints.length + 1}`))}>Show hint {hints.length + 1} of {e.hint_count}</button>}
               <button className="btn btn-sm btn-primary" onClick={async () => { try { setChecks(await api.post(`/api/attempts/${id}/check`)); } catch (er: any) { toast(er.message, "error"); } }}>Check my work</button>
             </div>
-            {hints.map((h) => <p key={h.n} className="small hint">Hint {h.n}: {h.text}</p>)}
+            {hints.map((h) => <p key={h.n} className="small hint">Hint {h.n}: <Linked text={h.text} /></p>)}
             {(checks || (a?.checks?.length ? { checks: a.checks, passed: a.checks.filter((c: any) => c.passed).length, total: a.checks.length } : null)) && (() => {
               const c = checks || { checks: a.checks, passed: a.checks.filter((x: any) => x.passed).length, total: a.checks.length };
               return <><div className="small mt"><b>{c.passed} of {c.total} checks pass</b> <span className="muted">(validated against the records, not a completion toggle)</span></div><Checks checks={c.checks} /></>;
@@ -257,7 +257,7 @@ function ArtefactEditor({ id, open, onToggle }: { id: string; open: boolean; onT
   };
   return (
     <div className="card">
-      <button className="row gap linkish block" onClick={onToggle} aria-expanded={open}><Id>{o.stable_id}</Id><b>{o.title}</b><span className="muted small">{o.attributes.template} · revision {o.revision_no}</span></button>
+      <button className="row gap linkish block" onClick={onToggle} aria-expanded={open}><Id>{o.stable_id}</Id><b>{o.title}</b>&nbsp;<span className="muted small">{String(o.attributes.template).replace(/_/g, " ")} · revision {o.revision_no}</span></button>
       {open && (
         <div className="col gap mt">
           <div className="row gap"><div className="tabs inline">{([["edit", "Edit"], ...(isText ? [["read", "Preview"]] : [["source", "Source"]])] as [any, string][]).map(([k, l]) => <button key={k} className={`tab ${mode === k ? "active" : ""}`} aria-pressed={mode === k} onClick={() => setMode(k)}>{l}</button>)}</div>

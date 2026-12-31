@@ -49,7 +49,7 @@ function Diagram({ st, positions, dir, onMove }: { st: St; positions: Record<str
   const [ns, setNs] = useState(nodes);
   useEffect(() => setNs(nodes), [st, positions, dir]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <ReactFlow nodes={[...boxes, ...ns]} edges={edges} nodeTypes={NODE_TYPES} fitView minZoom={0.1} proOptions={{ hideAttribution: true }}
+    <ReactFlow nodes={[...boxes, ...ns]} edges={edges} nodeTypes={NODE_TYPES} fitView fitViewOptions={{ maxZoom: 1.2 }} minZoom={0.1} proOptions={{ hideAttribution: true }}
       onNodesChange={(ch) => setNs((cur) => cur.map((n) => { const c: any = ch.find((x: any) => x.id === n.id && x.type === "position" && x.position); return c ? { ...n, position: c.position } : n; }))}
       onNodeDragStop={(_, n) => onMove(n.id, n.position.x, n.position.y)} nodesConnectable={false}>
       <Background gap={20} size={1} /><Controls showInteractive={false} />

@@ -286,7 +286,7 @@ function SourceDetail({ s, required, onSaved, toast, all }: { s: any; required: 
         <h3>Claims</h3>
         {!s.claims.length ? <p className="muted small">No claims extracted.</p> : s.claims.map((c: any) => (
           <div key={c.id} className="claim small">
-            <div className="row gap"><Id>{c.stable_id}</Id><span className="grow">{c.title}</span><span className={`pill ${c.attributes?.verification === "verified" ? "pill-ok" : "pill-warn"}`}>{c.attributes?.verification || "unverified"}</span>
+            <div className="row gap"><button className="linkish" title="Open the claim to correct its wording or value" onClick={() => P.select(c.id)}><Id>{c.stable_id}</Id></button><span className="grow">{c.title}</span><span className={`pill ${c.attributes?.verification === "verified" ? "pill-ok" : "pill-warn"}`}>{c.attributes?.verification || "unverified"}</span>
               <button className="btn btn-sm" onClick={async () => setTrace(await api.get(`/api/claims/${c.id}/trace`))}>Trace</button></div>
           </div>
         ))}

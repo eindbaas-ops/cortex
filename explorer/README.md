@@ -17,7 +17,7 @@ cd explorer
 scripts/explorer setup      # venv + Python deps, npm install, build the UI (once)
 scripts/explorer start      # disposable PostgreSQL on 127.0.0.1:54329, migrations, seed, API+UI
 open http://127.0.0.1:8765
-scripts/explorer test       # 57 backend tests against a separate throwaway database (explorer_test)
+scripts/explorer test       # backend tests against a separate throwaway database (explorer_test)
 scripts/explorer stop       # stops the API and PostgreSQL
 scripts/explorer status
 ```
@@ -64,7 +64,8 @@ Ports: `EXPLORER_PORT` (default 8765), `EXPLORER_PG_PORT` (default 54329). For U
 
 **Phase 2** adds a context-engineering lab on a fictional case (vocabulary, sources, governance, role-filtered
 retrieval, held-out evaluation, guided practice with a transfer scenario) and a **Model library** (ER and
-PostgreSQL, process flows, architecture, ontologies, traceability, n8n and agent workflows, API contracts) with
+PostgreSQL, process flows, architecture, ontologies, capability and strategy maps, traceability, n8n and agent
+workflows, API contracts), drawn on a canvas, generated from records or imported, with
 an agent API for approved models. Operator guide and first practice session: [docs/PHASE2.md](docs/PHASE2.md).
 
 **Law** (`#/law`): Dutch and EU law from the official open data, readable as it stood on any date, with its history and
