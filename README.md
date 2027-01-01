@@ -1,4 +1,8 @@
-# CORTEX 2.0: Research, Thesis & Publication Studio
+# Mycelina
+
+Mycelina is the new name for CORTEX. This repository contains the research, writing and publication workspace. The current build still uses the Cortex name for the app, Swift modules, commands and local data folder.
+
+[Source code](https://github.com/eindbaas-ops/mycelina) · [Review and publication tests](https://github.com/eindbaas-ops/mycelina/blob/41d92fa7bd6e8099521068a11b28522fd3e4a79f/Sources/CortexSelfTest/main.swift#L404-L442)
 
 A native, local-first macOS workspace for serious interdisciplinary research. It keeps your sources,
 theories, hypotheses and evidence connected, and it treats long-form writing as the centre of the work.
